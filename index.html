@@ -113,11 +113,27 @@ const callFields = () => `
                  timeRange: 7200) {
     expectedDepartureTime realtime cancellation
     destinationDisplay { frontText }
-    serviceJourney { id line { id publicCode transportMode } }
+    serviceJourney { id ${useDirection ? "directionType" : ""} line { id publicCode transportMode } }
   }`;
 const quayFields = () => `id publicCode description stopPlace { name } ${callFields()}`;
 
-async function gql(query) {
+// Retning (directionType) brukes til å skille ruter. Avviser Entur feltet,
+// hentes det på nytt uten, og destinasjonen brukes som retning i stedet.
+let useDirection = true;
+
+async function gql(buildQuery) {
+  try {
+    return await gqlOnce(buildQuery());
+  } catch (e) {
+    if (useDirection && /directionType/.test(e.message)) {
+      useDirection = false;
+      return await gqlOnce(buildQuery());
+    }
+    throw e;
+  }
+}
+
+async function gqlOnce(query) {
   const res = await fetch(API, {
     method: "POST",
     headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
@@ -151,14 +167,14 @@ function getPosition(force) {
 async function load(forcePosition = false) {
   try {
     if (pinnedStop) {
-      const d = await gql(`{ stopPlace(id: "${pinnedStop}") { name quays { ${quayFields()} } } }`);
+      const d = await gql(() => `{ stopPlace(id: "${pinnedStop}") { name quays { ${quayFields()} } } }`);
       if (!d.stopPlace) throw new Error(`Fant ikke ${pinnedStop}`);
       quays = d.stopPlace.quays
         .map(q => ({ ...q, distance: null, label: quayLabel(q, d.stopPlace.name) }))
         .sort((a, b) => (a.publicCode || "").localeCompare(b.publicCode || "", "nb", { numeric: true }));
     } else {
       const p = await getPosition(forcePosition);
-      const d = await gql(`{
+      const d = await gql(() => `{
         nearest(latitude: ${p.latitude}, longitude: ${p.longitude},
                 maximumDistance: ${MAX_DISTANCE}, maximumResults: ${MAX_QUAYS * 3},
                 filterByPlaceTypes: [quay]) {
@@ -237,7 +253,14 @@ function render() {
   }
 
   const minsTo = t => (new Date(t) - now) / 60000;
-  const routeKey = c => c.serviceJourney.line.publicCode || c.serviceJourney.line.id || "?";
+  // Rute = linjenummer + retning. Mangler retning, brukes destinasjonen.
+  const routeKey = c => {
+    const line = c.serviceJourney.line.publicCode || c.serviceJourney.line.id || "?";
+    const dir = c.serviceJourney.directionType;
+    return dir && dir !== "unknown"
+      ? `${line}|${dir}`
+      : `${line}|${c.destinationDisplay && c.destinationDisplay.frontText}`;
+  };
 
   // Per holdeplass: de første PER_ROUTE kommende bussene for hver rute.
   // «Kjørt» og innstilte vises fortsatt, men teller ikke med.
@@ -284,7 +307,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.13";
+const VERSION = "2026-12-01.14";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
