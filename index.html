@@ -172,9 +172,12 @@ async function load(forcePosition = false) {
 // Tekst og stil for tidskolonnen, regnet ut på nytt hvert sekund.
 function timeCell(call, now) {
   if (call.cancellation) return { text: "Innstilt", cls: "" , state: "cancelled" };
-  const mins = (new Date(call.expectedDepartureTime) - now) / 60000;
-  if (mins < -0.5) return { text: "Kjørt", cls: "", state: "gone" };
-  if (mins <= 0.5) return { text: "Nå", cls: "now", state: "" };
+  const secs = (new Date(call.expectedDepartureTime) - now) / 1000;
+  const mins = secs / 60;
+  if (secs < -30) return { text: "Kjørt", cls: "", state: "gone" };
+  // Under 1 min: second counter, down to 0 and on to −30 s after departure.
+  if (secs < 0) return { text: `−${Math.ceil(-secs)} s`, cls: "now", state: "" };
+  if (secs < 60) return { text: `${Math.floor(secs)} s`, cls: "now", state: "" };
   if (mins < 60) return { text: `${Math.round(mins)} min`, cls: call.realtime ? "live" : "", state: "" };
   const t = new Date(call.expectedDepartureTime);
   return { text: t.toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" }), cls: call.realtime ? "live" : "", state: "" };
