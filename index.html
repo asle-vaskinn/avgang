@@ -167,12 +167,34 @@ async function load(forcePosition = false) {
         .map(e => ({ ...e.node.place, distance: e.node.distance, label: quayLabel(e.node.place) }));
     }
     quays = quays.filter(q => q.estimatedCalls && q.estimatedCalls.length);
+    markDominated(quays);
     lastFetch = new Date();
     fetchError = null;
   } catch (e) {
     fetchError = e.message;
   }
   render();
+}
+
+// Samme buss (serviceJourney) på flere holdeplasser: skjul en forekomst hvis
+// bussen går tidligere der OG holdeplassen ligger lenger unna enn en annen
+// forekomst – da er den andre holdeplassen bedre på begge måter.
+function markDominated(quays) {
+  const seen = new Map(); // serviceJourney.id -> [{ call, t, d }]
+  for (const q of quays) {
+    if (q.distance == null) continue; // låst stoppested: ingen avstand å sammenligne
+    for (const c of q.estimatedCalls) {
+      const id = c.serviceJourney && c.serviceJourney.id;
+      if (!id) continue;
+      if (!seen.has(id)) seen.set(id, []);
+      seen.get(id).push({ call: c, t: new Date(c.expectedDepartureTime).getTime(), d: q.distance });
+    }
+  }
+  for (const list of seen.values()) {
+    for (const a of list) {
+      a.call.dominated = list.some(b => b !== a && b.t > a.t && b.d < a.d);
+    }
+  }
 }
 
 // Tekst og stil for tidskolonnen, regnet ut på nytt hvert sekund.
@@ -218,6 +240,7 @@ function render() {
   for (const q of quays) {
     if (shown >= MAX_QUAYS) break;
     const calls = q.estimatedCalls
+      .filter(c => !c.dominated)
       .filter(c => (new Date(c.expectedDepartureTime) - now) / 60000 >
                    -(c.realtime ? GONE_KEEP_MIN : UNCONFIRMED_KEEP_MIN))
       .slice(0, DEPS_PER_QUAY);
@@ -241,7 +264,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.5";
+const VERSION = "2026-12-01.6";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
