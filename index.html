@@ -86,8 +86,8 @@
 // ---- Innstillinger -------------------------------------------------------
 const CLIENT_NAME = "private-entur-avgangstavle"; // Entur krever ET-Client-Name
 const MAX_DISTANCE = 600;      // meter
-const MAX_QUAYS = 8;           // antall plattformer som vises
-const DEPS_PER_QUAY = 5;
+const MAX_QUAYS = 5;             // antall plattformer som vises
+const DEPS_PER_QUAY = 8;
 const REFETCH_MS = 20_000;     // nye data fra Entur
 const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
 const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
@@ -264,7 +264,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.6";
+const VERSION = "2026-12-01.7";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
