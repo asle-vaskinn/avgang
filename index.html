@@ -108,7 +108,7 @@ let fetchError = null;
 // Spør fra litt tilbake i tid, så avganger uten sanntid ikke forsvinner ved rutetid.
 const callFields = () => `
   estimatedCalls(startTime: "${new Date(Date.now() - UNCONFIRMED_KEEP_MIN * 60000).toISOString()}",
-                 numberOfDepartures: ${DEPS_PER_QUAY + 6}, timeRange: 7200) {
+                 numberOfDepartures: ${DEPS_PER_QUAY + 12}, timeRange: 7200) {
     expectedDepartureTime realtime cancellation
     destinationDisplay { frontText }
     serviceJourney { id line { publicCode transportMode } }
@@ -190,9 +190,16 @@ function markDominated(quays) {
       seen.get(id).push({ call: c, t: new Date(c.expectedDepartureTime).getTime(), d: q.distance });
     }
   }
+  const dominates = (b, a) => b !== a && b.t > a.t && b.d < a.d;
   for (const list of seen.values()) {
+    for (const a of list) a.call.dominated = list.some(b => dominates(b, a));
+    // Når en forekomst skjules, må den bedre forekomsten alltid vises – også
+    // om den ligger utenfor de første DEPS_PER_QUAY avgangene på sin holdeplass.
     for (const a of list) {
-      a.call.dominated = list.some(b => b !== a && b.t > a.t && b.d < a.d);
+      if (!a.call.dominated) continue;
+      const best = list.filter(b => !b.call.dominated && dominates(b, a))
+                       .sort((x, y) => x.d - y.d)[0];
+      if (best) best.call.forced = true;
     }
   }
 }
@@ -243,7 +250,7 @@ function render() {
       .filter(c => !c.dominated)
       .filter(c => (new Date(c.expectedDepartureTime) - now) / 60000 >
                    -(c.realtime ? GONE_KEEP_MIN : UNCONFIRMED_KEEP_MIN))
-      .slice(0, DEPS_PER_QUAY);
+      .filter((c, i) => i < DEPS_PER_QUAY || c.forced);
     if (!calls.length) continue;
     shown++;
     html.push(`<section class="quay"><h2><span class="name">${esc(q.label)}</span>` +
@@ -264,7 +271,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.7";
+const VERSION = "2026-12-01.8";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
