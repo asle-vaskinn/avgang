@@ -219,7 +219,7 @@ function timeCell(call, now) {
   const secs = (new Date(call.expectedDepartureTime) - now) / 1000;
   const mins = secs / 60;
   const strong = call.realtime ? "now" : "unconfirmed";
-  if (call.realtime && secs < -30) return { text: "Kjørt", cls: "", state: "gone" };
+  if (call.realtime && secs < -15) return { text: "Kjørt", cls: "", state: "gone" };
   // Uten sanntid vet vi ikke om den har gått: tell videre i minutter til den fjernes.
   if (!call.realtime && secs <= -60) return { text: `−${Math.floor(-mins)} min`, cls: strong, state: "" };
   // Under 1 min: sekundteller, ned til 0 og videre etter avgang.
@@ -305,7 +305,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.15";
+const VERSION = "2026-12-01.16";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
