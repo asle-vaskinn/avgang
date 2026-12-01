@@ -240,10 +240,11 @@ function render() {
 
   // Per holdeplass: de første PER_ROUTE kommende bussene for hver rute.
   // «Kjørt» og innstilte vises fortsatt, men teller ikke med.
+  // Tell FØR bussene som vises bedre på en nærmere holdeplass fjernes – ellers
+  // ville en holdeplass lenger unna vist buss nr. 3 og 4 på ruten.
   const groups = quays.map(q => {
     const count = new Map();
     const calls = q.estimatedCalls
-      .filter(c => !c.dominated)
       .filter(c => minsTo(c.expectedDepartureTime) > -(c.realtime ? GONE_KEEP_MIN : UNCONFIRMED_KEEP_MIN))
       .sort((a, b) => new Date(a.expectedDepartureTime) - new Date(b.expectedDepartureTime))
       .filter(c => {
@@ -252,7 +253,8 @@ function render() {
         const n = count.get(routeKey(c)) || 0;
         count.set(routeKey(c), n + 1);
         return n < PER_ROUTE;
-      });
+      })
+      .filter(c => !c.dominated);
     // Ikke vis en holdeplass med bare passerte/innstilte avganger før de første kommende.
     const hasUpcoming = calls.some(c => !["gone", "cancelled"].includes(timeCell(c, now).state));
     return { q, calls: hasUpcoming ? calls : [] };
@@ -278,7 +280,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.11";
+const VERSION = "2026-12-01.12";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
