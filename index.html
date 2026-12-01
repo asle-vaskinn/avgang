@@ -61,6 +61,7 @@
   }
   .time.live { color: var(--live); }
   .time.now { color: var(--live); font-weight: 800; }
+  .time.unconfirmed { font-weight: 800; }
   .dep.gone .dest, .dep.gone .code { opacity: .4; }
   .dep.gone .time { color: var(--gone); font-weight: 500; }
   .dep.cancelled .dest { text-decoration: line-through; color: var(--red); }
@@ -89,7 +90,8 @@ const MAX_QUAYS = 8;           // antall plattformer som vises
 const DEPS_PER_QUAY = 5;
 const REFETCH_MS = 20_000;     // nye data fra Entur
 const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
-const GONE_KEEP_MIN = 2;       // vis «Kjørt» så lenge etter avgang, så fjernes den
+const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
+const UNCONFIRMED_KEEP_MIN = 3; // uten sanntid: vis så lenge etter rutetid (bussen kan være sen)
 // Valgfritt: ?stop=NSR:StopPlace:12345 låser til ett stoppested.
 // --------------------------------------------------------------------------
 
@@ -103,13 +105,15 @@ let pos = null;          // { latitude, longitude, ts }
 let lastFetch = null;
 let fetchError = null;
 
-const CALL_FIELDS = `
-  estimatedCalls(numberOfDepartures: ${DEPS_PER_QUAY + 2}, timeRange: 7200) {
+// Spør fra litt tilbake i tid, så avganger uten sanntid ikke forsvinner ved rutetid.
+const callFields = () => `
+  estimatedCalls(startTime: "${new Date(Date.now() - UNCONFIRMED_KEEP_MIN * 60000).toISOString()}",
+                 numberOfDepartures: ${DEPS_PER_QUAY + 6}, timeRange: 7200) {
     expectedDepartureTime realtime cancellation
     destinationDisplay { frontText }
     serviceJourney { id line { publicCode transportMode } }
   }`;
-const QUAY_FIELDS = `id publicCode description stopPlace { name } ${CALL_FIELDS}`;
+const quayFields = () => `id publicCode description stopPlace { name } ${callFields()}`;
 
 async function gql(query) {
   const res = await fetch(API, {
@@ -145,7 +149,7 @@ function getPosition(force) {
 async function load(forcePosition = false) {
   try {
     if (pinnedStop) {
-      const d = await gql(`{ stopPlace(id: "${pinnedStop}") { name quays { ${QUAY_FIELDS} } } }`);
+      const d = await gql(`{ stopPlace(id: "${pinnedStop}") { name quays { ${quayFields()} } } }`);
       if (!d.stopPlace) throw new Error(`Fant ikke ${pinnedStop}`);
       quays = d.stopPlace.quays
         .map(q => ({ ...q, distance: null, label: quayLabel(q, d.stopPlace.name) }))
@@ -156,7 +160,7 @@ async function load(forcePosition = false) {
         nearest(latitude: ${p.latitude}, longitude: ${p.longitude},
                 maximumDistance: ${MAX_DISTANCE}, maximumResults: ${MAX_QUAYS * 3},
                 filterByPlaceTypes: [quay]) {
-          edges { node { distance place { ... on Quay { ${QUAY_FIELDS} } } } }
+          edges { node { distance place { ... on Quay { ${quayFields()} } } } }
         }
       }`);
       quays = d.nearest.edges
@@ -176,10 +180,13 @@ function timeCell(call, now) {
   if (call.cancellation) return { text: "Innstilt", cls: "" , state: "cancelled" };
   const secs = (new Date(call.expectedDepartureTime) - now) / 1000;
   const mins = secs / 60;
-  if (secs < -30) return { text: "Kjørt", cls: "", state: "gone" };
-  // Under 1 min: second counter, down to 0 and on to −30 s after departure.
-  if (secs < 0) return { text: `−${Math.ceil(-secs)} s`, cls: "now", state: "" };
-  if (secs < 60) return { text: `${Math.floor(secs)} s`, cls: "now", state: "" };
+  const strong = call.realtime ? "now" : "unconfirmed";
+  if (call.realtime && secs < -30) return { text: "Kjørt", cls: "", state: "gone" };
+  // Uten sanntid vet vi ikke om den har gått: tell videre i minutter til den fjernes.
+  if (!call.realtime && secs <= -60) return { text: `−${Math.floor(-mins)} min`, cls: strong, state: "" };
+  // Under 1 min: sekundteller, ned til 0 og videre etter avgang.
+  if (secs < 0) return { text: `−${Math.ceil(-secs)} s`, cls: strong, state: "" };
+  if (secs < 60) return { text: `${Math.floor(secs)} s`, cls: strong, state: "" };
   if (mins < 60) return { text: `${Math.round(mins)} min`, cls: call.realtime ? "live" : "", state: "" };
   const t = new Date(call.expectedDepartureTime);
   return { text: t.toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" }), cls: call.realtime ? "live" : "", state: "" };
@@ -211,7 +218,8 @@ function render() {
   for (const q of quays) {
     if (shown >= MAX_QUAYS) break;
     const calls = q.estimatedCalls
-      .filter(c => (new Date(c.expectedDepartureTime) - now) / 60000 > -GONE_KEEP_MIN)
+      .filter(c => (new Date(c.expectedDepartureTime) - now) / 60000 >
+                   -(c.realtime ? GONE_KEEP_MIN : UNCONFIRMED_KEEP_MIN))
       .slice(0, DEPS_PER_QUAY);
     if (!calls.length) continue;
     shown++;
@@ -233,7 +241,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.4";
+const VERSION = "2026-12-01.5";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
