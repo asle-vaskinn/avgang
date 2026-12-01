@@ -87,7 +87,7 @@
 const CLIENT_NAME = "private-entur-avgangstavle"; // Entur krever ET-Client-Name
 const MAX_DISTANCE = 600;      // meter
 const MAX_QUAYS = 5;             // antall plattformer som vises
-const DEPS_PER_QUAY = 8;
+const WINDOW_MIN = 20;        // vis avganger de neste så mange minuttene, likt for alle holdeplasser
 const REFETCH_MS = 20_000;     // nye data fra Entur
 const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
 const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
@@ -108,7 +108,8 @@ let fetchError = null;
 // Spør fra litt tilbake i tid, så avganger uten sanntid ikke forsvinner ved rutetid.
 const callFields = () => `
   estimatedCalls(startTime: "${new Date(Date.now() - UNCONFIRMED_KEEP_MIN * 60000).toISOString()}",
-                 numberOfDepartures: ${DEPS_PER_QUAY + 12}, timeRange: 7200) {
+                 numberOfDepartures: 60,
+                 timeRange: ${(UNCONFIRMED_KEEP_MIN + WINDOW_MIN + 15) * 60}) {
     expectedDepartureTime realtime cancellation
     destinationDisplay { frontText }
     serviceJourney { id line { publicCode transportMode } }
@@ -194,7 +195,7 @@ function markDominated(quays) {
   for (const list of seen.values()) {
     for (const a of list) a.call.dominated = list.some(b => dominates(b, a));
     // Når en forekomst skjules, må den bedre forekomsten alltid vises – også
-    // om den ligger utenfor de første DEPS_PER_QUAY avgangene på sin holdeplass.
+    // om den ligger litt utenfor tidsvinduet.
     for (const a of list) {
       if (!a.call.dominated) continue;
       const best = list.filter(b => !b.call.dominated && dominates(b, a))
@@ -250,7 +251,7 @@ function render() {
       .filter(c => !c.dominated)
       .filter(c => (new Date(c.expectedDepartureTime) - now) / 60000 >
                    -(c.realtime ? GONE_KEEP_MIN : UNCONFIRMED_KEEP_MIN))
-      .filter((c, i) => i < DEPS_PER_QUAY || c.forced);
+      .filter(c => c.forced || (new Date(c.expectedDepartureTime) - now) / 60000 <= WINDOW_MIN);
     if (!calls.length) continue;
     shown++;
     html.push(`<section class="quay"><h2><span class="name">${esc(q.label)}</span>` +
@@ -271,7 +272,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.8";
+const VERSION = "2026-12-01.9";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
