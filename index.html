@@ -195,6 +195,7 @@ function render() {
     status += age < 1 ? " · posisjon nå" : ` · posisjon ${age} min`;
   }
   if (fetchError) status += ` · ⚠︎ ${fetchError}`;
+  status += ` · v${VERSION}`;
   $status.textContent = status;
 
   if (!quays.length) {
@@ -231,7 +232,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.2";
+const VERSION = "2026-12-01.3";
 
 async function checkForUpdate() {
   try {
