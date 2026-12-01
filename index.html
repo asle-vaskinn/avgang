@@ -228,19 +228,39 @@ function render() {
   $list.innerHTML = html.join("") || `<div class="msg">Ingen avganger i nærheten</div>`;
 }
 
+// ---- Selvoppdatering --------------------------------------------------------
+// Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
+// og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
+const VERSION = "2026-12-01.2";
+
+async function checkForUpdate() {
+  try {
+    const res = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
+    const m = (await res.text()).match(/const VERSION = "([^"]+)"/);
+    if (m && m[1] !== VERSION) {
+      const params = new URLSearchParams(location.search);
+      params.set("v", m[1]);
+      location.replace(location.pathname + "?" + params);
+    }
+  } catch (e) { /* offline – prøv igjen senere */ }
+}
+
 document.getElementById("refresh").addEventListener("click", () => {
   $status.textContent = "Henter posisjon …";
+  checkForUpdate();
   load(true);
 });
 
 // Hent på nytt når appen kommer tilbake i forgrunnen.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") load(false);
+  if (document.visibilityState === "visible") { checkForUpdate(); load(false); }
 });
 
 setInterval(render, 1000);
 setInterval(() => { if (document.visibilityState === "visible") load(false); }, REFETCH_MS);
+setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, 5 * 60_000);
 load(true);
+checkForUpdate();
 </script>
 </body>
 </html>
