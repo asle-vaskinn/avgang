@@ -87,7 +87,8 @@
 const CLIENT_NAME = "private-entur-avgangstavle"; // Entur krever ET-Client-Name
 const MAX_DISTANCE = 600;      // meter
 const MAX_QUAYS = 5;             // antall plattformer som vises
-const PER_ROUTE = 2;          // vis de første så mange bussene per rute (linje + destinasjon) per holdeplass
+const PER_ROUTE = 2;          // vis de første så mange bussene per rute (linjenummer) per holdeplass
+const LATE_MIN = 10;          // … men maks én av dem senere enn så mange minutter
 const REFETCH_MS = 20_000;     // nye data fra Entur
 const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
 const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
@@ -112,7 +113,7 @@ const callFields = () => `
                  timeRange: 7200) {
     expectedDepartureTime realtime cancellation
     destinationDisplay { frontText }
-    serviceJourney { id line { publicCode transportMode } }
+    serviceJourney { id line { id publicCode transportMode } }
   }`;
 const quayFields = () => `id publicCode description stopPlace { name } ${callFields()}`;
 
@@ -236,7 +237,7 @@ function render() {
   }
 
   const minsTo = t => (new Date(t) - now) / 60000;
-  const routeKey = c => `${c.serviceJourney.line.publicCode}|${c.destinationDisplay && c.destinationDisplay.frontText}`;
+  const routeKey = c => c.serviceJourney.line.publicCode || c.serviceJourney.line.id || "?";
 
   // Per holdeplass: de første PER_ROUTE kommende bussene for hver rute.
   // «Kjørt» og innstilte vises fortsatt, men teller ikke med.
@@ -250,9 +251,12 @@ function render() {
       .filter(c => {
         const t = timeCell(c, now);
         if (t.state === "gone" || t.state === "cancelled") return true;
-        const n = count.get(routeKey(c)) || 0;
-        count.set(routeKey(c), n + 1);
-        return n < PER_ROUTE;
+        const k = routeKey(c);
+        const r = count.get(k) || { n: 0, late: false };
+        const late = minsTo(c.expectedDepartureTime) > LATE_MIN;
+        if (r.n >= PER_ROUTE || (late && r.late)) return false;
+        count.set(k, { n: r.n + 1, late: r.late || late });
+        return true;
       })
       .filter(c => !c.dominated);
     // Ikke vis en holdeplass med bare passerte/innstilte avganger før de første kommende.
@@ -280,7 +284,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.12";
+const VERSION = "2026-12-01.13";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
