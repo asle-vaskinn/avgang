@@ -87,8 +87,7 @@
 const CLIENT_NAME = "private-entur-avgangstavle"; // Entur krever ET-Client-Name
 const MAX_DISTANCE = 600;      // meter
 const MAX_QUAYS = 5;             // antall plattformer som vises
-const PER_ROUTE = 2;          // vis de første så mange bussene per rute (linjenummer) per holdeplass
-const LATE_MIN = 10;          // … men maks én av dem senere enn så mange minutter
+const LATE_MIN = 10;          // per rute: vis alle avganger innen så mange minutter, pluss den første etter
 const REFETCH_MS = 20_000;     // nye data fra Entur
 const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
 const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
@@ -262,10 +261,10 @@ function render() {
       : `${line}|${c.destinationDisplay && c.destinationDisplay.frontText}`;
   };
 
-  // Per holdeplass: de første PER_ROUTE kommende bussene for hver rute.
+  // Per holdeplass og rute: alle avganger innen LATE_MIN, pluss den første etter.
   // «Kjørt» og innstilte vises fortsatt, men teller ikke med.
   // Tell FØR bussene som vises bedre på en nærmere holdeplass fjernes – ellers
-  // ville en holdeplass lenger unna vist buss nr. 3 og 4 på ruten.
+  // ville en holdeplass lenger unna vist senere busser på ruten i stedet.
   const groups = quays.map(q => {
     const count = new Map();
     const calls = q.estimatedCalls
@@ -274,11 +273,10 @@ function render() {
       .filter(c => {
         const t = timeCell(c, now);
         if (t.state === "gone" || t.state === "cancelled") return true;
+        if (minsTo(c.expectedDepartureTime) <= LATE_MIN) return true;
         const k = routeKey(c);
-        const r = count.get(k) || { n: 0, late: false };
-        const late = minsTo(c.expectedDepartureTime) > LATE_MIN;
-        if (r.n >= PER_ROUTE || (late && r.late)) return false;
-        count.set(k, { n: r.n + 1, late: r.late || late });
+        if (count.get(k)) return false;   // allerede vist én etter LATE_MIN for denne ruten
+        count.set(k, true);
         return true;
       })
       .filter(c => !c.dominated);
@@ -307,7 +305,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-01.14";
+const VERSION = "2026-12-01.15";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
