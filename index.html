@@ -327,9 +327,9 @@ function timeCell(call, now) {
   if (!call.realtime && secs <= -60) return { text: `−${Math.floor(-mins)} min`, cls: strong, state: "" };
   // ±15 s rundt forventet tid: «Nå» – anslaget er ikke mer presist enn det.
   if (secs >= -15 && secs < 16) return { text: "Nå", cls: strong, state: "" };
-  // Under 1 min ellers: sekundteller (16 s ned til Nå; uten sanntid −16 s og videre).
+  // Under 90 s ellers: sekundteller (89 s ned til 16 s; uten sanntid −16 s og videre).
   if (secs < 0) return { text: `−${Math.ceil(-secs)} s`, cls: strong, state: "" };
-  if (secs < 60) return { text: `${Math.floor(secs)} s`, cls: strong, state: "" };
+  if (secs < 90) return { text: `${Math.floor(secs)} s`, cls: strong, state: "" };
   if (mins < 60) return { text: `${Math.round(mins)} min`, cls: call.realtime ? "live" : "", state: "" };
   const t = new Date(call.expectedDepartureTime);
   return { text: t.toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" }), cls: call.realtime ? "live" : "", state: "" };
@@ -457,7 +457,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-02.5";
+const VERSION = "2026-12-02.6";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
