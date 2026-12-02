@@ -54,7 +54,29 @@
     background: var(--fg); color: var(--card); font-variant-numeric: tabular-nums;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .dest { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dep { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .dest { min-width: 0; display: flex; flex-direction: column; }
+  .dest > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dest .arr { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .dest .arr.live { color: var(--live); }
+  .dep.notarget { opacity: .4; }
+  .stops { padding: 0 0 6px 60px; }
+  .stops .hint { font-size: 12px; color: var(--dim); padding: 2px 0 4px; }
+  .stop {
+    display: flex; justify-content: space-between; gap: 8px; width: 100%;
+    background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0;
+    padding: 7px 0; font-size: 14px; font-weight: 400; text-align: left; color: var(--fg);
+  }
+  .stop .st { font-variant-numeric: tabular-nums; color: var(--dim); white-space: nowrap; }
+  .stop.current { font-weight: 700; }
+  #target {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--card); border-radius: 12px; padding: 6px 6px 6px 12px; margin: 0 0 10px;
+    font-size: 14px;
+  }
+  #target[hidden] { display: none; }
+  #targetName { font-weight: 700; }
+  #target button { padding: 4px 10px; font-size: 13px; }
   .time {
     font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; white-space: nowrap;
     color: var(--dim); min-width: 56px;
@@ -79,6 +101,7 @@
   </div>
   <button id="refresh" type="button">↻ Oppdater</button>
 </header>
+<div id="target" hidden><span>Mål: <span id="targetName"></span><span id="targetNote"></span></span><button id="targetClear" type="button">✕ Fjern</button></div>
 <main id="list"><div class="msg">Henter posisjon …</div></main>
 <footer id="version"></footer>
 
@@ -93,6 +116,7 @@ const REFETCH_SOON_MS = 10_000; // … oftere når en vist buss går innen 1 min
 const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
 const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
 const UNCONFIRMED_KEEP_MIN = 3; // uten sanntid: vis så lenge etter rutetid (bussen kan være sen)
+const TARGET_TTL_MS = 2 * 60 * 60 * 1000; // valgt mål glemmes etter 2 timer
 // Valgfritt: ?stop=NSR:StopPlace:12345 låser til ett stoppested.
 // --------------------------------------------------------------------------
 
@@ -105,6 +129,56 @@ let quays = [];          // siste data fra Entur
 let pos = null;          // { latitude, longitude, ts }
 let lastFetch = null;
 let fetchError = null;
+
+// ---- Mål (endeholdeplass) og stopplister per tur --------------------------------
+const TARGET_KEY = "avgang-target";
+function readTarget() {
+  try {
+    const t = JSON.parse(localStorage.getItem(TARGET_KEY));
+    if (t && t.id && Date.now() - t.ts < TARGET_TTL_MS) return t;
+  } catch (e) {}
+  return null;
+}
+function saveTarget(t) {
+  target = t;
+  try { t ? localStorage.setItem(TARGET_KEY, JSON.stringify(t)) : localStorage.removeItem(TARGET_KEY); } catch (e) {}
+}
+let target = readTarget();     // { id: StopPlace-id, name, ts }
+let targetError = null;
+let expanded = null;           // { key, sj, quayId } – raden som er foldet ut
+const trips = new Map();       // serviceJourney.id -> [{ quay: { id, stopPlace: { id, name } }, expectedArrivalTime, ... }]
+const tripErrors = new Map();  // serviceJourney.id -> feilmelding
+
+// Henter stopplista for flere turer i én forespørsel.
+async function fetchTrips(ids) {
+  ids = [...new Set(ids)].slice(0, 40);
+  if (!ids.length) return;
+  const q = "{" + ids.map((id, i) =>
+    `s${i}: serviceJourney(id: ${JSON.stringify(id)}) {
+      estimatedCalls { quay { id stopPlace { id name } } expectedArrivalTime aimedArrivalTime realtime }
+    }`).join("\n") + "}";
+  const d = await gqlOnce(q);
+  ids.forEach((id, i) => {
+    const sj = d[`s${i}`];
+    if (sj && sj.estimatedCalls) { trips.set(id, sj.estimatedCalls); tripErrors.delete(id); }
+  });
+}
+
+// Stoppene bussen kjører til etter holdeplassen den vises på (null = ikke hentet ennå).
+function stopsAfter(c) {
+  const list = trips.get(c.serviceJourney.id);
+  if (!list) return null;
+  const i = list.findIndex(x => x.quay && x.quay.id === c.quayId);
+  return i < 0 ? [] : list.slice(i + 1);
+}
+// Ankomst ved målet: undefined = ukjent ennå, null = går ikke dit.
+function arrivalAtTarget(c) {
+  if (!target) return undefined;
+  const after = stopsAfter(c);
+  if (!after) return undefined;
+  return after.find(x => x.quay && x.quay.stopPlace && x.quay.stopPlace.id === target.id) || null;
+}
+const hhmm = t => new Date(t).toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" });
 
 // Spør fra litt tilbake i tid, så avganger uten sanntid ikke forsvinner ved rutetid.
 const callFields = () => `
@@ -199,12 +273,24 @@ async function load(forcePosition = false) {
     // (actualDepartureTime). Forventet tid er bare et anslag – en buss med
     // passert forventet tid kan fortsatt stå på holdeplassen.
     for (const q of quays)
-      for (const c of q.estimatedCalls)
+      for (const c of q.estimatedCalls) {
         c.departed = !!c.actualDepartureTime;
+        c.quayId = q.id;
+      }
     lastFetch = new Date();
     fetchError = null;
   } catch (e) {
     fetchError = e.message;
+  }
+  // Med mål: hent stopplister (med ankomsttider) for avgangene som vises.
+  if (target && !fetchError) {
+    try {
+      const ids = computeGroups(new Date()).flatMap(g => g.calls.map(c => c.serviceJourney.id));
+      await fetchTrips(ids);
+      targetError = null;
+    } catch (e) {
+      targetError = e.message;
+    }
   }
   loading = false;
   render();
@@ -263,13 +349,75 @@ function render() {
   if (fetchError) status += ` · ⚠︎ ${fetchError}`;
   $status.textContent = status;
 
+  // Mål: utløper etter TARGET_TTL_MS.
+  if (target && Date.now() - target.ts >= TARGET_TTL_MS) saveTarget(null);
+  const $target = document.getElementById("target");
+  $target.hidden = !target;
+  if (target) {
+    document.getElementById("targetName").textContent = target.name;
+    document.getElementById("targetNote").textContent = targetError ? ` · ⚠︎ ${targetError}` : "";
+  }
+
   if (!quays.length) {
-    $list.innerHTML = fetchError
+    setList(fetchError
       ? `<div class="msg err">${esc(fetchError)}</div>`
-      : lastFetch ? `<div class="msg">Ingen avganger i nærheten</div>` : `<div class="msg">Henter …</div>`;
+      : lastFetch ? `<div class="msg">Ingen avganger i nærheten</div>` : `<div class="msg">Henter …</div>`);
     return;
   }
 
+  const groups = computeGroups(now);
+  const html = [];
+  soonShown = false;
+  for (const { q, calls } of groups) {
+    html.push(`<section class="quay"><h2><span class="name">${esc(q.label)}</span>` +
+      (q.distance != null ? `<span class="dist">${Math.round(q.distance)} m</span>` : "") + `</h2>`);
+    for (const c of calls) {
+      const t = timeCell(c, now);
+      const secs = (new Date(c.expectedDepartureTime) - now) / 1000;
+      if (!t.state && secs > -15 && secs <= 60) soonShown = true;
+      const line = c.serviceJourney.line;
+      const key = `${c.serviceJourney.id}|${c.quayId}`;
+      const arr = arrivalAtTarget(c);
+      const arrHtml = arr
+        ? `<span class="arr ${arr.realtime ? "live" : ""}">ank. ${esc(target.name)} ${hhmm(arr.expectedArrivalTime || arr.aimedArrivalTime)}</span>`
+        : "";
+      html.push(`<div class="dep ${t.state} ${arr === null ? "notarget" : ""}" data-key="${esc(key)}">` +
+        `<span class="code">${esc(line.publicCode || "–")}</span>` +
+        `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>${arrHtml}</span>` +
+        `<span class="time ${t.cls}">${esc(t.text)}</span></div>`);
+      if (expanded && expanded.key === key) html.push(stopsHtml(c));
+    }
+    html.push(`</section>`);
+  }
+  setList(html.join("") || `<div class="msg">Ingen avganger i nærheten</div>`);
+}
+
+// Oppdater lista bare når innholdet faktisk er endret (færre tapte trykk).
+let lastHtml = "";
+function setList(h) {
+  if (h !== lastHtml) { $list.innerHTML = h; lastHtml = h; }
+}
+
+// Utfoldet stoppliste for én avgang: trykk på et stopp for å gjøre det til mål.
+function stopsHtml(c) {
+  const after = stopsAfter(c);
+  const sj = c.serviceJourney.id;
+  let body;
+  if (tripErrors.has(sj)) body = `<div class="hint">Kunne ikke hente stopp: ${esc(tripErrors.get(sj))}</div>`;
+  else if (!after) body = `<div class="hint">Henter stopp …</div>`;
+  else if (!after.length) body = `<div class="hint">Ingen flere stopp</div>`;
+  else body = `<div class="hint">Trykk på et stopp for å vise ankomsttid dit</div>` + after.map(x => {
+    const sp = x.quay && x.quay.stopPlace;
+    if (!sp) return "";
+    const t = x.expectedArrivalTime || x.aimedArrivalTime;
+    return `<button type="button" class="stop ${target && target.id === sp.id ? "current" : ""}" ` +
+      `data-stop-id="${esc(sp.id)}" data-stop-name="${esc(sp.name)}">` +
+      `<span>${esc(sp.name)}</span><span class="st">${t ? hhmm(t) : ""}</span></button>`;
+  }).join("");
+  return `<div class="stops">${body}</div>`;
+}
+
+function computeGroups(now) {
   const minsTo = t => (new Date(t) - now) / 60000;
   // Rute = linjenummer + retning. Mangler retning, brukes destinasjonen.
   const routeKey = c => {
@@ -303,31 +451,13 @@ function render() {
     const hasUpcoming = calls.some(c => !["gone", "cancelled"].includes(timeCell(c, now).state));
     return { q, calls: hasUpcoming ? calls : [] };
   }).filter(g => g.calls.length).slice(0, MAX_QUAYS);
-
-  const html = [];
-  soonShown = false;
-  for (const { q, calls } of groups) {
-    html.push(`<section class="quay"><h2><span class="name">${esc(q.label)}</span>` +
-      (q.distance != null ? `<span class="dist">${Math.round(q.distance)} m</span>` : "") + `</h2>`);
-    for (const c of calls) {
-      const t = timeCell(c, now);
-      const secs = (new Date(c.expectedDepartureTime) - now) / 1000;
-      if (!t.state && secs > -15 && secs <= 60) soonShown = true;
-      const line = c.serviceJourney.line;
-      html.push(`<div class="dep ${t.state}">` +
-        `<span class="code">${esc(line.publicCode || "–")}</span>` +
-        `<span class="dest">${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>` +
-        `<span class="time ${t.cls}">${esc(t.text)}</span></div>`);
-    }
-    html.push(`</section>`);
-  }
-  $list.innerHTML = html.join("") || `<div class="msg">Ingen avganger i nærheten</div>`;
+  return groups;
 }
 
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-02.4";
+const VERSION = "2026-12-02.5";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
@@ -341,6 +471,42 @@ async function checkForUpdate() {
     }
   } catch (e) { /* offline – prøv igjen senere */ }
 }
+
+// Trykk på lista: pointerup (ikke click), fordi lista tegnes på nytt hvert sekund.
+let downAt = null;
+$list.addEventListener("pointerdown", e => { downAt = { x: e.clientX, y: e.clientY }; });
+$list.addEventListener("pointerup", e => {
+  if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 10) return;
+  downAt = null;
+  const stop = e.target.closest("[data-stop-id]");
+  if (stop) {
+    saveTarget({ id: stop.dataset.stopId, name: stop.dataset.stopName, ts: Date.now() });
+    expanded = null;
+    targetError = null;
+    lastLoadStart = 0;           // hent ankomsttider for alle viste avganger med en gang
+    render();
+    load(false);
+    return;
+  }
+  const row = e.target.closest("[data-key]");
+  if (!row) return;
+  const key = row.dataset.key;
+  if (expanded && expanded.key === key) { expanded = null; render(); return; }
+  const sj = key.slice(0, key.lastIndexOf("|"));
+  expanded = { key, sj };
+  render();
+  if (!trips.has(sj)) {
+    fetchTrips([sj])
+      .catch(err => tripErrors.set(sj, err.message))
+      .finally(render);
+  }
+});
+
+document.getElementById("targetClear").addEventListener("click", () => {
+  saveTarget(null);
+  targetError = null;
+  render();
+});
 
 document.getElementById("refresh").addEventListener("click", () => {
   $status.textContent = "Henter posisjon …";
