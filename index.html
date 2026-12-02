@@ -111,25 +111,27 @@ const callFields = () => `
   estimatedCalls(startTime: "${new Date(Date.now() - UNCONFIRMED_KEEP_MIN * 60000).toISOString()}",
                  numberOfDepartures: 60,
                  timeRange: 7200) {
-    expectedDepartureTime realtime cancellation
+    expectedDepartureTime ${optional.actualDepartureTime ? "actualDepartureTime" : ""} realtime cancellation
     destinationDisplay { frontText }
-    serviceJourney { id ${useDirection ? "directionType" : ""} line { id publicCode transportMode } }
+    serviceJourney { id ${optional.directionType ? "directionType" : ""} line { id publicCode transportMode } }
   }`;
 const quayFields = () => `id publicCode description stopPlace { name } ${callFields()}`;
 
 // Retning (directionType) brukes til å skille ruter. Avviser Entur feltet,
 // hentes det på nytt uten, og destinasjonen brukes som retning i stedet.
-let useDirection = true;
+// Felt vi gjerne vil ha, men som siden klarer seg uten. Avviser Entur et av
+// dem, hentes det på nytt uten feltet.
+const optional = { directionType: true, actualDepartureTime: true };
 
 async function gql(buildQuery) {
-  try {
-    return await gqlOnce(buildQuery());
-  } catch (e) {
-    if (useDirection && /directionType/.test(e.message)) {
-      useDirection = false;
+  for (;;) {
+    try {
       return await gqlOnce(buildQuery());
+    } catch (e) {
+      const field = Object.keys(optional).find(f => optional[f] && e.message.includes(f));
+      if (!field) throw e;
+      optional[field] = false;
     }
-    throw e;
   }
 }
 
@@ -193,13 +195,12 @@ async function load(forcePosition = false) {
     }
     quays = quays.filter(q => q.estimatedCalls && q.estimatedCalls.length);
     markDominated(quays);
-    // Sanntidsavganger som allerede har passert når dataene hentes, er «Kjørt»
-    // med en gang. Nedtellingen til −15 s gjelder bare busser som passerer 0
-    // mens de vises.
-    const fetchedAt = Date.now();
+    // «Kjørt» med en gang bare når Entur har registrert faktisk avgang
+    // (actualDepartureTime). Forventet tid er bare et anslag – en buss med
+    // passert forventet tid kan fortsatt stå på holdeplassen.
     for (const q of quays)
       for (const c of q.estimatedCalls)
-        c.pastAtFetch = c.realtime && new Date(c.expectedDepartureTime).getTime() < fetchedAt;
+        c.departed = !!c.actualDepartureTime;
     lastFetch = new Date();
     fetchError = null;
   } catch (e) {
@@ -235,7 +236,7 @@ function timeCell(call, now) {
   const secs = (new Date(call.expectedDepartureTime) - now) / 1000;
   const mins = secs / 60;
   const strong = call.realtime ? "now" : "unconfirmed";
-  if (call.realtime && (call.pastAtFetch || secs < -15)) return { text: "Kjørt", cls: "", state: "gone" };
+  if (call.departed || (call.realtime && secs < -15)) return { text: "Kjørt", cls: "", state: "gone" };
   // Uten sanntid vet vi ikke om den har gått: tell videre i minutter til den fjernes.
   if (!call.realtime && secs <= -60) return { text: `−${Math.floor(-mins)} min`, cls: strong, state: "" };
   // Under 1 min: sekundteller, ned til 0 og videre etter avgang.
@@ -324,7 +325,7 @@ function render() {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-02.2";
+const VERSION = "2026-12-02.3";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
