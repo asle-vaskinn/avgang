@@ -333,7 +333,10 @@ function renderBus(now) {
     const when = mins < 0.25 ? "nå" : mins < 1.5 ? `${Math.round(mins * 60)} s` : `${Math.round(mins)} min`;
     html.push(`<section class="quay ${sameStop(target, sp) ? "istarget" : ""}">` +
       `<h2><span class="name">${esc(sp.name)}</span><span class="arrt">${hhmm(arr)} · ${when}</span></h2>`);
-    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, covered) : null;
+    // Holdeplass bussen når innen 90 s (sekundnedtelling): vis alle bytter der,
+    // også ruter som kunne nås på en tidligere holdeplass.
+    const soon = mins * 60 <= 90;
+    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, soon ? new Set() : covered) : null;
     if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
     if (!tr) html.push(`<div class="notrans">Henter bytter …</div>`);
     else if (!tr.length) html.push(`<div class="notrans">Ingen nye bytter</div>`);
@@ -675,7 +678,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-03.7";
+const VERSION = "2026-12-03.8";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
