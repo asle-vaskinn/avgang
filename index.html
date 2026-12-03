@@ -132,7 +132,8 @@ const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang
 const UNCONFIRMED_KEEP_MIN = 3; // uten sanntid: vis så lenge etter rutetid (bussen kan være sen)
 const TARGET_TTL_MS = 2 * 60 * 60 * 1000; // valgt mål glemmes etter 2 timer
 const BUS_TTL_MS = 2 * 60 * 60 * 1000;    // «i bussen»-modus avsluttes etter 2 timer
-const MISSED_SHOW_S = 120;                // i bussen: vis bytter du så vidt ikke rekker (rødt)
+const MISSED_RT_S = 60;                   // i bussen: vis bytter du så vidt ikke rekker (rødt), sanntid
+const MISSED_NONRT_S = 180;               // … og uten sanntid (bussen kan være sen)
 const TRANSFER_SECS_UNDER = 180;          // overgangstid i sekunder under dette, ellers minutter
 // Valgfritt: ?stop=NSR:StopPlace:12345 låser til ett stoppested.
 // --------------------------------------------------------------------------
@@ -218,7 +219,7 @@ async function loadBus() {
     if (!rem.length) { saveBus(null); return; }   // bussen har passert siste stopp
     // Avganger fra hvert gjenværende stoppested, fra litt før bussen er fremme.
     const t = await gql(() => "{" + rem.map((x, i) => {
-      const from = new Date(new Date(arrivalOf(x)).getTime() - MISSED_SHOW_S * 1000).toISOString();
+      const from = new Date(new Date(arrivalOf(x)).getTime() - MISSED_NONRT_S * 1000).toISOString();
       return `t${i}: stopPlace(id: ${JSON.stringify(x.quay.stopPlace.id)}) {
         estimatedCalls(startTime: "${from}", timeRange: 3600, numberOfDepartures: 50) {
           expectedDepartureTime realtime cancellation
@@ -242,7 +243,7 @@ function pickTransfers(calls, arrival) {
   for (const c of calls) {
     if (c.cancellation || c.serviceJourney.id === bus.sj || routeKey(c) === bus.route) continue;
     const diff = (new Date(c.expectedDepartureTime).getTime() - arr) / 1000;
-    if (diff < -MISSED_SHOW_S) continue;
+    if (diff < -(c.realtime ? MISSED_RT_S : MISSED_NONRT_S)) continue;
     const k = routeKey(c);
     const r = byRoute.get(k) || {};
     if (diff < 0) { if (!r.missed || diff > r.missed.diff) r.missed = { c, diff }; }
@@ -610,7 +611,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-03.3";
+const VERSION = "2026-12-03.4";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
