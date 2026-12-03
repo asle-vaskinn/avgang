@@ -74,7 +74,20 @@
     background: var(--card); border-radius: 12px; padding: 6px 6px 6px 12px; margin: 0 0 10px;
     font-size: 14px;
   }
-  #target[hidden] { display: none; }
+  #target[hidden], #bus[hidden] { display: none; }
+  #bus {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--fg); color: var(--card); border-radius: 12px; padding: 6px 6px 6px 12px;
+    margin: 0 0 10px; font-size: 14px;
+  }
+  #busName { font-weight: 700; }
+  #bus button { padding: 4px 10px; font-size: 13px; }
+  .busbtn { display: block; width: 100%; margin: 4px 0 6px; padding: 8px 12px; text-align: center; }
+  .quay h2 .arrt { font-weight: 600; font-size: 13px; color: var(--live); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .quay.istarget { outline: 2px solid var(--live); }
+  .time.missed { color: var(--red); }
+  .plf { font-size: 12px; color: var(--dim); }
+  .notrans { font-size: 13px; color: var(--dim); padding: 4px 0 8px; }
   #targetName { font-weight: 700; }
   #target button { padding: 4px 10px; font-size: 13px; }
   .time {
@@ -101,6 +114,7 @@
   </div>
   <button id="refresh" type="button">↻ Oppdater</button>
 </header>
+<div id="bus" hidden><span>🚌 I bussen: <span id="busName"></span><span id="busNote"></span></span><button id="busClear" type="button">✕ Avslutt</button></div>
 <div id="target" hidden><span>Mål: <span id="targetName"></span><span id="targetNote"></span></span><button id="targetClear" type="button">✕ Fjern</button></div>
 <main id="list"><div class="msg">Henter posisjon …</div></main>
 <footer id="version"></footer>
@@ -117,6 +131,9 @@ const RELOCATE_MS = 60_000;    // ny posisjon hvis den er eldre enn dette
 const GONE_KEEP_MIN = 2;       // sanntid: vis «Kjørt» så lenge etter avgang, så fjernes den
 const UNCONFIRMED_KEEP_MIN = 3; // uten sanntid: vis så lenge etter rutetid (bussen kan være sen)
 const TARGET_TTL_MS = 2 * 60 * 60 * 1000; // valgt mål glemmes etter 2 timer
+const BUS_TTL_MS = 2 * 60 * 60 * 1000;    // «i bussen»-modus avsluttes etter 2 timer
+const MISSED_SHOW_S = 120;                // i bussen: vis bytter du så vidt ikke rekker (rødt)
+const TRANSFER_SECS_UNDER = 180;          // overgangstid i sekunder under dette, ellers minutter
 // Valgfritt: ?stop=NSR:StopPlace:12345 låser til ett stoppested.
 // --------------------------------------------------------------------------
 
@@ -129,6 +146,15 @@ let quays = [];          // siste data fra Entur
 let pos = null;          // { latitude, longitude, ts }
 let lastFetch = null;
 let fetchError = null;
+
+// Rute = linjenummer + retning. Mangler retning, brukes destinasjonen.
+function routeKey(c) {
+  const line = c.serviceJourney.line.publicCode || c.serviceJourney.line.id || "?";
+  const dir = c.serviceJourney.directionType;
+  return dir && dir !== "unknown"
+    ? `${line}|${dir}`
+    : `${line}|${c.destinationDisplay && c.destinationDisplay.frontText}`;
+}
 
 // ---- Mål (endeholdeplass) og stopplister per tur --------------------------------
 const TARGET_KEY = "avgang-target";
@@ -148,6 +174,118 @@ let targetError = null;
 let expanded = null;           // { key, sj, quayId } – raden som er foldet ut
 const trips = new Map();       // serviceJourney.id -> [{ quay: { id, stopPlace: { id, name } }, expectedArrivalTime, ... }]
 const tripErrors = new Map();  // serviceJourney.id -> feilmelding
+
+// ---- «I bussen»-modus --------------------------------------------------------
+const BUS_KEY = "avgang-bus";
+function readBus() {
+  try {
+    const b = JSON.parse(localStorage.getItem(BUS_KEY));
+    if (b && b.sj && Date.now() - b.ts < BUS_TTL_MS) return b;
+  } catch (e) {}
+  return null;
+}
+function saveBus(b) {
+  bus = b; busTrip = null; busTransfers = new Map(); busError = null;
+  try { b ? localStorage.setItem(BUS_KEY, JSON.stringify(b)) : localStorage.removeItem(BUS_KEY); } catch (e) {}
+}
+let bus = readBus();           // { sj, quayId, line, dest, route, ts }
+let busTrip = null;            // turens stopp (estimatedCalls)
+let busTransfers = new Map();  // StopPlace-id -> avganger derfra
+let busError = null;
+
+const arrivalOf = x => x.expectedArrivalTime || x.aimedArrivalTime || x.expectedDepartureTime;
+
+// Stopp bussen ikke har passert ennå (etter holdeplassen du gikk på).
+function remainingStops(now) {
+  if (!busTrip) return [];
+  const i0 = busTrip.findIndex(x => x.quay && x.quay.id === bus.quayId);
+  return busTrip.slice(i0 + 1).filter(x => x.quay && x.quay.stopPlace &&
+    !x.actualDepartureTime &&
+    new Date(x.expectedDepartureTime || arrivalOf(x)) - now > -30_000);
+}
+
+async function loadBus() {
+  try {
+    const d = await gql(() => `{ serviceJourney(id: ${JSON.stringify(bus.sj)}) {
+      estimatedCalls {
+        quay { id publicCode stopPlace { id name } }
+        expectedArrivalTime aimedArrivalTime expectedDepartureTime
+        ${optional.actualDepartureTime ? "actualDepartureTime" : ""} realtime
+      } } }`);
+    if (!d.serviceJourney || !d.serviceJourney.estimatedCalls) throw new Error("Fant ikke bussen");
+    busTrip = d.serviceJourney.estimatedCalls;
+    const rem = remainingStops(new Date());
+    if (!rem.length) { saveBus(null); return; }   // bussen har passert siste stopp
+    // Avganger fra hvert gjenværende stoppested, fra litt før bussen er fremme.
+    const t = await gql(() => "{" + rem.map((x, i) => {
+      const from = new Date(new Date(arrivalOf(x)).getTime() - MISSED_SHOW_S * 1000).toISOString();
+      return `t${i}: stopPlace(id: ${JSON.stringify(x.quay.stopPlace.id)}) {
+        estimatedCalls(startTime: "${from}", timeRange: 3600, numberOfDepartures: 50) {
+          expectedDepartureTime realtime cancellation
+          destinationDisplay { frontText }
+          quay { id publicCode }
+          serviceJourney { id ${optional.directionType ? "directionType" : ""} line { id publicCode } }
+        } }`;
+    }).join("\n") + "}");
+    busTransfers = new Map(rem.map((x, i) => [x.quay.stopPlace.id, (t[`t${i}`] && t[`t${i}`].estimatedCalls) || []]));
+    busError = null;
+    lastFetch = new Date();
+  } catch (e) {
+    busError = e.message;
+  }
+}
+
+// Neste avgang per linje+retning etter ankomst, pluss en du så vidt ikke rekker.
+function pickTransfers(calls, arrival) {
+  const arr = new Date(arrival).getTime();
+  const byRoute = new Map();
+  for (const c of calls) {
+    if (c.cancellation || c.serviceJourney.id === bus.sj || routeKey(c) === bus.route) continue;
+    const diff = (new Date(c.expectedDepartureTime).getTime() - arr) / 1000;
+    if (diff < -MISSED_SHOW_S) continue;
+    const k = routeKey(c);
+    const r = byRoute.get(k) || {};
+    if (diff < 0) { if (!r.missed || diff > r.missed.diff) r.missed = { c, diff }; }
+    else if (!r.next || diff < r.next.diff) r.next = { c, diff };
+    byRoute.set(k, r);
+  }
+  return [...byRoute.values()].flatMap(r => [r.missed, r.next].filter(Boolean))
+    .sort((a, b) => a.diff - b.diff);
+}
+
+function transferText(diff) {
+  const a = Math.abs(diff), sign = diff < 0 ? "−" : "+";
+  return a < TRANSFER_SECS_UNDER ? `${sign}${Math.round(a)} s` : `${sign}${Math.round(a / 60)} min`;
+}
+
+function renderBus(now) {
+  const rem = remainingStops(now);
+  if (busTrip && !rem.length) { saveBus(null); lastLoadStart = 0; return false; }
+  const html = [];
+  if (!busTrip) html.push(busError ? `<div class="msg err">${esc(busError)}</div>` : `<div class="msg">Henter bussens stopp …</div>`);
+  for (const x of rem) {
+    const sp = x.quay.stopPlace;
+    const arr = arrivalOf(x);
+    const mins = (new Date(arr) - now) / 60000;
+    const when = mins < 0.25 ? "nå" : mins < 1.5 ? `${Math.round(mins * 60)} s` : `${Math.round(mins)} min`;
+    html.push(`<section class="quay ${target && target.id === sp.id ? "istarget" : ""}">` +
+      `<h2><span class="name">${esc(sp.name)}</span><span class="arrt">${hhmm(arr)} · ${when}</span></h2>`);
+    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr) : null;
+    if (!tr) html.push(`<div class="notrans">Henter bytter …</div>`);
+    else if (!tr.length) html.push(`<div class="notrans">Ingen bytter</div>`);
+    else for (const { c, diff } of tr) {
+      const plf = c.quay && c.quay.publicCode ? ` <span class="plf">plf. ${esc(c.quay.publicCode)}</span>` : "";
+      html.push(`<div class="dep">` +
+        `<span class="code">${esc(c.serviceJourney.line.publicCode || "–")}</span>` +
+        `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}${plf}</span>` +
+        `<span class="arr ${c.realtime ? "live" : ""}">går ${hhmm(c.expectedDepartureTime)}</span></span>` +
+        `<span class="time ${diff < 0 ? "missed" : c.realtime ? "live" : ""}">${transferText(diff)}</span></div>`);
+    }
+    html.push(`</section>`);
+  }
+  setList(html.join(""));
+  return true;
+}
 
 // Henter stopplista for flere turer i én forespørsel.
 async function fetchTrips(ids) {
@@ -248,6 +386,12 @@ async function load(forcePosition = false) {
   if (loading) return;
   loading = true;
   lastLoadStart = Date.now();
+  if (bus) {
+    await loadBus();
+    loading = false;
+    if (bus) { render(); return; }
+    loading = true;              // bussen er fremme: hent vanlige avganger
+  }
   try {
     if (pinnedStop) {
       const d = await gql(() => `{ stopPlace(id: "${pinnedStop}") { name quays { ${quayFields()} } } }`);
@@ -361,6 +505,18 @@ function render() {
     document.getElementById("targetNote").textContent = targetError ? ` · ⚠︎ ${targetError}` : "";
   }
 
+  // «I bussen»: utløper etter BUS_TTL_MS.
+  if (bus && Date.now() - bus.ts >= BUS_TTL_MS) { saveBus(null); lastLoadStart = 0; }
+  const $bus = document.getElementById("bus");
+  $bus.hidden = !bus;
+  if (bus) {
+    document.getElementById("busName").textContent = `${bus.line} ${bus.dest}`;
+    document.getElementById("busNote").textContent = busError && busTrip ? ` · ⚠︎ ${busError}` : "";
+    soonShown = false;
+    if (renderBus(now)) return;
+    $bus.hidden = true;
+  }
+
   if (!quays.length) {
     setList(fetchError
       ? `<div class="msg err">${esc(fetchError)}</div>`
@@ -409,7 +565,8 @@ function stopsHtml(c) {
   if (tripErrors.has(sj)) body = `<div class="hint">Kunne ikke hente stopp: ${esc(tripErrors.get(sj))}</div>`;
   else if (!after) body = `<div class="hint">Henter stopp …</div>`;
   else if (!after.length) body = `<div class="hint">Ingen flere stopp</div>`;
-  else body = `<div class="hint">Trykk på et stopp for å vise ankomsttid dit</div>` + after.map(x => {
+  else body = `<button type="button" class="busbtn" data-bus="${esc(`${sj}|${c.quayId}`)}">🚌 Jeg er på denne bussen</button>` +
+    `<div class="hint">Eller trykk på et stopp for å vise ankomsttid dit</div>` + after.map(x => {
     const sp = x.quay && x.quay.stopPlace;
     if (!sp) return "";
     const t = x.expectedArrivalTime || x.aimedArrivalTime;
@@ -423,13 +580,6 @@ function stopsHtml(c) {
 function computeGroups(now) {
   const minsTo = t => (new Date(t) - now) / 60000;
   // Rute = linjenummer + retning. Mangler retning, brukes destinasjonen.
-  const routeKey = c => {
-    const line = c.serviceJourney.line.publicCode || c.serviceJourney.line.id || "?";
-    const dir = c.serviceJourney.directionType;
-    return dir && dir !== "unknown"
-      ? `${line}|${dir}`
-      : `${line}|${c.destinationDisplay && c.destinationDisplay.frontText}`;
-  };
 
   // Per holdeplass og rute: alle avganger innen LATE_MIN, pluss den første etter.
   // «Kjørt» og innstilte vises fortsatt, men teller ikke med.
@@ -460,7 +610,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-03.2";
+const VERSION = "2026-12-03.3";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
@@ -481,6 +631,20 @@ $list.addEventListener("pointerdown", e => { downAt = { x: e.clientX, y: e.clien
 $list.addEventListener("pointerup", e => {
   if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 10) return;
   downAt = null;
+  const busBtn = e.target.closest("[data-bus]");
+  if (busBtn) {
+    const key = busBtn.dataset.bus;
+    const c = quays.flatMap(q => q.estimatedCalls).find(c => `${c.serviceJourney.id}|${c.quayId}` === key);
+    if (!c) return;
+    saveBus({ sj: c.serviceJourney.id, quayId: c.quayId, line: c.serviceJourney.line.publicCode || "",
+              dest: (c.destinationDisplay && c.destinationDisplay.frontText) || "", route: routeKey(c), ts: Date.now() });
+    expanded = null;
+    lastLoadStart = 0;
+    render();
+    load(false);
+    window.scrollTo(0, 0);
+    return;
+  }
   const stop = e.target.closest("[data-stop-id]");
   if (stop) {
     saveTarget({ id: stop.dataset.stopId, name: stop.dataset.stopName, ts: Date.now() });
@@ -503,6 +667,13 @@ $list.addEventListener("pointerup", e => {
       .catch(err => tripErrors.set(sj, err.message))
       .finally(render);
   }
+});
+
+document.getElementById("busClear").addEventListener("click", () => {
+  saveBus(null);
+  lastLoadStart = 0;
+  render();
+  load(false);
 });
 
 document.getElementById("targetClear").addEventListener("click", () => {
