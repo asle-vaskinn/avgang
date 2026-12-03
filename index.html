@@ -225,7 +225,7 @@ async function loadBus() {
         estimatedCalls(startTime: "${from}", timeRange: 3600, numberOfDepartures: 50) {
           expectedDepartureTime realtime cancellation
           destinationDisplay { frontText }
-          quay { id publicCode }
+          quay { id publicCode description name }
           serviceJourney { id ${optional.directionType ? "directionType" : ""} line { id publicCode } }
         } }`;
     }).join("\n") + "}");
@@ -266,6 +266,15 @@ function pickTransfers(calls, arrival, covered) {
   return out.sort((a, b) => a.diff - b.diff);
 }
 
+// Hvilken plattform byttebussen går fra, uten å gjenta holdeplassnavnet.
+function platformText(quay, stopName) {
+  if (!quay) return "";
+  if (quay.publicCode) return `plf. ${quay.publicCode}`;
+  if (quay.description) return quay.description;
+  if (quay.name && quay.name !== stopName) return quay.name.replace(stopName, "").replace(/^[\s,–-]+/, "");
+  return "";
+}
+
 function transferText(diff) {
   const a = Math.abs(diff), sign = diff < 0 ? "−" : "+";
   return a < TRANSFER_SECS_UNDER ? `${sign}${Math.round(a)} s` : `${sign}${Math.round(a / 60)} min`;
@@ -289,11 +298,12 @@ function renderBus(now) {
     if (!tr) html.push(`<div class="notrans">Henter bytter …</div>`);
     else if (!tr.length) html.push(`<div class="notrans">Ingen nye bytter</div>`);
     else for (const { c, diff } of tr) {
-      const plf = c.quay && c.quay.publicCode ? ` <span class="plf">plf. ${esc(c.quay.publicCode)}</span>` : "";
+      const plf = platformText(c.quay, sp.name);
       html.push(`<div class="dep">` +
         `<span class="code">${esc(c.serviceJourney.line.publicCode || "–")}</span>` +
-        `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}${plf}</span>` +
-        `<span class="arr ${c.realtime ? "live" : ""}">går ${hhmm(c.expectedDepartureTime)}</span></span>` +
+        `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>` +
+        `<span class="arr ${c.realtime ? "live" : ""}">${hhmm(c.expectedDepartureTime)}` +
+        `${plf ? ` <span class="plf">· ${esc(plf)}</span>` : ""}</span></span>` +
         `<span class="time ${diff < 0 ? "missed" : c.realtime ? "live" : ""}">${transferText(diff)}</span></div>`);
     }
     html.push(`</section>`);
@@ -625,7 +635,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-03.5";
+const VERSION = "2026-12-03.6";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
