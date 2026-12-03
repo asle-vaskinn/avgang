@@ -322,7 +322,11 @@ function timeCell(call, now) {
   const secs = (new Date(call.expectedDepartureTime) - now) / 1000;
   const mins = secs / 60;
   const strong = call.realtime ? "now" : "unconfirmed";
-  if (call.departed || (call.realtime && secs < -15)) return { text: "Kjørt", cls: "", state: "gone" };
+  // «Kjørt» = Entur har registrert faktisk avgang. Sanntidsbuss uten bekreftelse
+  // står på «Nå» til 30 s etter forventet tid, deretter «Kjørt?» (antatt).
+  if (call.departed) return { text: "Kjørt", cls: "", state: "gone" };
+  if (call.realtime && secs < -30) return { text: "Kjørt?", cls: "", state: "gone" };
+  if (call.realtime && secs < -15) return { text: "Nå", cls: strong, state: "" };
   // Uten sanntid vet vi ikke om den har gått: tell videre i minutter til den fjernes.
   if (!call.realtime && secs <= -60) return { text: `−${Math.floor(-mins)} min`, cls: strong, state: "" };
   // ±15 s rundt forventet tid: «Nå» – anslaget er ikke mer presist enn det.
@@ -374,7 +378,7 @@ function render() {
     for (const c of calls) {
       const t = timeCell(c, now);
       const secs = (new Date(c.expectedDepartureTime) - now) / 1000;
-      if (!t.state && secs > -15 && secs <= 90) soonShown = true;
+      if (!t.state && secs > -30 && secs <= 90) soonShown = true;
       const line = c.serviceJourney.line;
       const key = `${c.serviceJourney.id}|${c.quayId}`;
       const arr = arrivalAtTarget(c);
@@ -457,7 +461,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-02.7";
+const VERSION = "2026-12-03.1";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
