@@ -134,6 +134,7 @@ const TARGET_TTL_MS = 2 * 60 * 60 * 1000; // valgt mål glemmes etter 2 timer
 const BUS_TTL_MS = 2 * 60 * 60 * 1000;    // «i bussen»-modus avsluttes etter 2 timer
 const MISSED_RT_S = 60;                   // i bussen: vis bytter du så vidt ikke rekker (rødt), sanntid
 const MISSED_NONRT_S = 180;               // … og uten sanntid (bussen kan være sen)
+const RISKY_TRANSFER_S = 30;              // under dette: vis også neste buss på samme rute
 const TRANSFER_SECS_UNDER = 180;          // overgangstid i sekunder under dette, ellers minutter
 // Valgfritt: ?stop=NSR:StopPlace:12345 låser til ett stoppested.
 // --------------------------------------------------------------------------
@@ -236,8 +237,11 @@ async function loadBus() {
   }
 }
 
-// Neste avgang per linje+retning etter ankomst, pluss en du så vidt ikke rekker.
-function pickTransfers(calls, arrival) {
+// «Bytt så tidlig som mulig»: per linje+retning vises første buss etter ankomst
+// (eller en du så vidt ikke rekker, i rødt). Neste buss på ruten vises bare når
+// den første har under RISKY_TRANSFER_S overgang. Ruter i `covered` (trygt bytte
+// på en tidligere holdeplass) vises ikke.
+function pickTransfers(calls, arrival, covered) {
   const arr = new Date(arrival).getTime();
   const byRoute = new Map();
   for (const c of calls) {
@@ -245,13 +249,21 @@ function pickTransfers(calls, arrival) {
     const diff = (new Date(c.expectedDepartureTime).getTime() - arr) / 1000;
     if (diff < -(c.realtime ? MISSED_RT_S : MISSED_NONRT_S)) continue;
     const k = routeKey(c);
-    const r = byRoute.get(k) || {};
-    if (diff < 0) { if (!r.missed || diff > r.missed.diff) r.missed = { c, diff }; }
-    else if (!r.next || diff < r.next.diff) r.next = { c, diff };
-    byRoute.set(k, r);
+    if (covered.has(k)) continue;
+    if (!byRoute.has(k)) byRoute.set(k, []);
+    byRoute.get(k).push({ c, diff, route: k });
   }
-  return [...byRoute.values()].flatMap(r => [r.missed, r.next].filter(Boolean))
-    .sort((a, b) => a.diff - b.diff);
+  const out = [];
+  for (const list of byRoute.values()) {
+    list.sort((a, b) => a.diff - b.diff);
+    // Av flere tapte bussen: bare den som går sist (nærmest ankomst).
+    const missed = list.filter(x => x.diff < 0);
+    const rest = list.filter(x => x.diff >= 0);
+    const seq = (missed.length ? [missed[missed.length - 1]] : []).concat(rest);
+    out.push(seq[0]);
+    if (seq[0].diff < RISKY_TRANSFER_S && seq[1]) out.push(seq[1]);
+  }
+  return out.sort((a, b) => a.diff - b.diff);
 }
 
 function transferText(diff) {
@@ -264,6 +276,7 @@ function renderBus(now) {
   if (busTrip && !rem.length) { saveBus(null); lastLoadStart = 0; return false; }
   const html = [];
   if (!busTrip) html.push(busError ? `<div class="msg err">${esc(busError)}</div>` : `<div class="msg">Henter bussens stopp …</div>`);
+  const covered = new Set();   // ruter med trygt bytte på en tidligere holdeplass
   for (const x of rem) {
     const sp = x.quay.stopPlace;
     const arr = arrivalOf(x);
@@ -271,9 +284,10 @@ function renderBus(now) {
     const when = mins < 0.25 ? "nå" : mins < 1.5 ? `${Math.round(mins * 60)} s` : `${Math.round(mins)} min`;
     html.push(`<section class="quay ${target && target.id === sp.id ? "istarget" : ""}">` +
       `<h2><span class="name">${esc(sp.name)}</span><span class="arrt">${hhmm(arr)} · ${when}</span></h2>`);
-    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr) : null;
+    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, covered) : null;
+    if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
     if (!tr) html.push(`<div class="notrans">Henter bytter …</div>`);
-    else if (!tr.length) html.push(`<div class="notrans">Ingen bytter</div>`);
+    else if (!tr.length) html.push(`<div class="notrans">Ingen nye bytter</div>`);
     else for (const { c, diff } of tr) {
       const plf = c.quay && c.quay.publicCode ? ` <span class="plf">plf. ${esc(c.quay.publicCode)}</span>` : "";
       html.push(`<div class="dep">` +
@@ -611,7 +625,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-03.4";
+const VERSION = "2026-12-03.5";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
