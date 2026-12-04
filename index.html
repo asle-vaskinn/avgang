@@ -342,12 +342,15 @@ function renderBus(now) {
     else if (!tr.length) html.push(`<div class="notrans">Ingen nye bytter</div>`);
     else for (const { c, diff } of tr) {
       const plf = platformText(c.quay, sp.name);
-      html.push(`<div class="dep">` +
+      c.quayId = c.quay && c.quay.id;              // så stopplista og «bytt»-knappen virker
+      const key = `${c.serviceJourney.id}|${c.quayId}`;
+      html.push(`<div class="dep" data-key="${esc(key)}">` +
         `<span class="code">${esc(c.serviceJourney.line.publicCode || "–")}</span>` +
         `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>` +
         `<span class="arr ${c.realtime ? "live" : ""}">${hhmm(c.expectedDepartureTime)}` +
         `${plf ? ` <span class="plf">· ${esc(plf)}</span>` : ""}</span></span>` +
         `<span class="time ${diff < 0 ? "missed" : c.realtime ? "live" : ""}">${transferText(diff)}</span></div>`);
+      if (expanded && expanded.key === key) html.push(stopsHtml(c));
     }
     html.push(`</section>`);
   }
@@ -633,7 +636,8 @@ function stopsHtml(c) {
   if (tripErrors.has(sj)) body = `<div class="hint">Kunne ikke hente stopp: ${esc(tripErrors.get(sj))}</div>`;
   else if (!after) body = `<div class="hint">Henter stopp …</div>`;
   else if (!after.length) body = `<div class="hint">Ingen flere stopp</div>`;
-  else body = `<button type="button" class="busbtn" data-bus="${esc(`${sj}|${c.quayId}`)}">🚌 Jeg er på denne bussen</button>` +
+  else body = `<button type="button" class="busbtn" data-bus="${esc(`${sj}|${c.quayId}`)}">` +
+    `${bus ? "🔁 Bytt til denne bussen" : "🚌 Jeg er på denne bussen"}</button>` +
     `<div class="hint">Eller trykk på et stopp for å vise ankomsttid dit</div>` + after.map(x => {
     const sp = x.quay && x.quay.stopPlace;
     if (!sp) return "";
@@ -678,7 +682,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-03.8";
+const VERSION = "2026-12-04.1";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
@@ -702,7 +706,9 @@ $list.addEventListener("pointerup", e => {
   const busBtn = e.target.closest("[data-bus]");
   if (busBtn) {
     const key = busBtn.dataset.bus;
-    const c = quays.flatMap(q => q.estimatedCalls).find(c => `${c.serviceJourney.id}|${c.quayId}` === key);
+    // Avgang fra vanlig liste, eller et bytte i «i bussen»-modus.
+    const c = quays.flatMap(q => q.estimatedCalls).concat(...busTransfers.values())
+      .find(c => `${c.serviceJourney.id}|${c.quayId}` === key);
     if (!c) return;
     saveBus({ sj: c.serviceJourney.id, quayId: c.quayId, line: c.serviceJourney.line.publicCode || "",
               dest: (c.destinationDisplay && c.destinationDisplay.frontText) || "", route: routeKey(c), ts: Date.now() });
