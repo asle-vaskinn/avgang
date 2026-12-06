@@ -136,7 +136,7 @@ const MISSED_RT_S = 60;                   // i bussen: vis bytter du så vidt ik
 const MISSED_NONRT_S = 180;               // … og uten sanntid (bussen kan være sen)
 const RISKY_TRANSFER_S = 30;              // under dette: vis også neste buss på samme rute
 // Stoppesteder som regnes som samme holdeplass (ulike plattformer). Matches på navn.
-const HUBS = [["Kongens gate", "Prinsens gate"]];
+const HUBS = [["Kongens gate", "Prinsens gate", "Dronningens gate"]];
 const TRANSFER_SECS_UNDER = 180;          // overgangstid i sekunder under dette, ellers minutter
 // Valgfritt: ?stop=NSR:StopPlace:12345 låser til ett stoppested.
 // --------------------------------------------------------------------------
@@ -682,7 +682,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-04.1";
+const VERSION = "2026-12-06.1";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
