@@ -97,6 +97,7 @@
   .time.live { color: var(--live); }
   .time.now { color: var(--live); font-weight: 800; }
   .time.unconfirmed { font-weight: 800; }
+  .time .gps { display: block; font-size: 12px; font-weight: 500; color: var(--dim); }
   .dep.gone .dest, .dep.gone .code { opacity: .4; }
   .dep.gone .time { color: var(--gone); font-weight: 500; }
   .dep.cancelled .dest { text-decoration: line-through; color: var(--red); }
@@ -142,6 +143,14 @@ const TRANSFER_SECS_UNDER = 180;          // overgangstid i sekunder under dette
 // --------------------------------------------------------------------------
 
 const API = "https://api.entur.io/journey-planner/v3/graphql";
+const VEH_API = "https://api.entur.io/realtime/v2/vehicles/graphql";
+const GPS_POLL_MS = 5_000;     // bussposisjon hentes så ofte, bare for busser nær avgang
+const GPS_FROM_S = 90;         // … fra så mange sekunder før forventet avgang
+const GPS_UNTIL_S = -120;      // … til så mange sekunder etter
+const GPS_MAX_AGE_S = 45;      // eldre posisjon brukes ikke
+const AT_STOP_M = 25;          // innenfor dette: «ved stopp»
+const PASSED_NEAR_M = 80;      // bussen må ha vært så nær …
+const PASSED_AWAY_M = 50;      // … og deretter så mye lenger unna for å regnes som kjørt
 const pinnedStop = new URLSearchParams(location.search).get("stop");
 const $list = document.getElementById("list");
 const $status = document.getElementById("status");
@@ -398,7 +407,7 @@ const callFields = () => `
     destinationDisplay { frontText }
     serviceJourney { id ${optional.directionType ? "directionType" : ""} line { id publicCode transportMode } }
   }`;
-const quayFields = () => `id publicCode description stopPlace { name } ${callFields()}`;
+const quayFields = () => `id publicCode description latitude longitude stopPlace { name } ${callFields()}`;
 
 // Retning (directionType) brukes til å skille ruter. Avviser Entur feltet,
 // hentes det på nytt uten, og destinasjonen brukes som retning i stedet.
@@ -418,8 +427,8 @@ async function gql(buildQuery) {
   }
 }
 
-async function gqlOnce(query) {
-  const res = await fetch(API, {
+async function gqlOnce(query, url = API) {
+  const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "ET-Client-Name": CLIENT_NAME },
     body: JSON.stringify({ query }),
@@ -491,6 +500,7 @@ async function load(forcePosition = false) {
       for (const c of q.estimatedCalls) {
         c.departed = !!c.actualDepartureTime;
         c.quayId = q.id;
+        c.quayLat = q.latitude; c.quayLon = q.longitude;
       }
     lastFetch = new Date();
     fetchError = null;
@@ -532,6 +542,73 @@ function markDominated(quays) {
 }
 
 // Tekst og stil for tidskolonnen, regnet ut på nytt hvert sekund.
+// ---- Bussposisjon (GPS) nær avgang ---------------------------------------------
+const vehicles = new Map();    // serviceJourney.id -> { lat, lon, ts, atStop, stopRef }
+const vstate = new Map();      // "sj|quay" -> { dist, minDist, passed, atStop }
+let gpsWanted = [];            // avganger det er nyttig å følge nå (settes av render)
+let gpsLast = 0, gpsBusy = false, gpsError = null;
+const vehOptional = { monitoredCall: true };
+
+function distM(lat1, lon1, lat2, lon2) {
+  const R = 6371000, r = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * r / 2) ** 2 +
+    Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin((lon2 - lon1) * r / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+async function fetchVehicles() {
+  const calls = gpsWanted.slice(0, 6);
+  if (!calls.length || gpsBusy) return;
+  gpsBusy = true; gpsLast = Date.now();
+  const ids = [...new Set(calls.map(c => c.serviceJourney.id))];
+  const build = () => "{" + ids.map((id, i) => `v${i}: vehicles(serviceJourneyId: ${JSON.stringify(id)}) {
+      lastUpdated location { latitude longitude }
+      ${vehOptional.monitoredCall ? "monitoredCall { stopPointRef vehicleAtStop }" : ""} }`).join("\n") + "}";
+  try {
+    let d;
+    for (;;) {
+      try { d = await gqlOnce(build(), VEH_API); break; }
+      catch (e) {
+        if (vehOptional.monitoredCall && /monitoredCall|vehicleAtStop|stopPointRef/.test(e.message)) vehOptional.monitoredCall = false;
+        else throw e;
+      }
+    }
+    ids.forEach((id, i) => {
+      const v = (d[`v${i}`] || [])[0];
+      if (v && v.location) vehicles.set(id, { lat: v.location.latitude, lon: v.location.longitude,
+        ts: new Date(v.lastUpdated).getTime(), atStop: v.monitoredCall && v.monitoredCall.vehicleAtStop,
+        stopRef: v.monitoredCall && v.monitoredCall.stopPointRef });
+    });
+    // Oppdater avstand og «har passert» per avgang.
+    for (const c of calls) {
+      const v = vehicles.get(c.serviceJourney.id);
+      if (!v || c.quayLat == null || Date.now() - v.ts > GPS_MAX_AGE_S * 1000) continue;
+      const k = `${c.serviceJourney.id}|${c.quayId}`;
+      const st = vstate.get(k) || { minDist: Infinity };
+      st.dist = distM(v.lat, v.lon, c.quayLat, c.quayLon);
+      st.ts = v.ts;
+      st.atStop = st.dist <= AT_STOP_M || (v.atStop && v.stopRef === c.quayId);
+      st.minDist = Math.min(st.minDist, st.dist);
+      if (st.minDist <= PASSED_NEAR_M && st.dist >= st.minDist + PASSED_AWAY_M) st.passed = true;
+      vstate.set(k, st);
+    }
+    gpsError = null;
+  } catch (e) {
+    gpsError = e.message;
+  }
+  gpsBusy = false;
+  render();
+}
+
+// GPS-info for en avgang, eller null hvis vi ikke har fersk posisjon.
+function gpsInfo(call) {
+  if (!call.realtime) return null;
+  const st = vstate.get(`${call.serviceJourney.id}|${call.quayId}`);
+  if (!st || Date.now() - st.ts > GPS_MAX_AGE_S * 1000) return null;
+  return st;
+}
+const distText = m => m >= 1000 ? `${(m / 1000).toFixed(1).replace(".", ",")} km` : `${Math.round(m / 10) * 10} m`;
+
 function timeCell(call, now) {
   if (call.cancellation) return { text: "Innstilt", cls: "" , state: "cancelled" };
   const secs = (new Date(call.expectedDepartureTime) - now) / 1000;
@@ -540,6 +617,15 @@ function timeCell(call, now) {
   // «Kjørt» = Entur har registrert faktisk avgang (kommer typisk ~30 s etter).
   // Sanntidsbuss uten bekreftelse: «Kjørt?» (antatt) fra 15 s etter forventet tid.
   if (call.departed) return { text: "Kjørt", cls: "", state: "gone" };
+  // Fersk bussposisjon nær avgang: posisjonen vinner over forventet tid.
+  const g = secs <= GPS_FROM_S && secs > GPS_UNTIL_S ? gpsInfo(call) : null;
+  if (g) {
+    if (g.passed) return { text: "Kjørt", cls: "", state: "gone" };
+    if (g.atStop) return { text: "Nå", sub: "ved stopp", cls: strong, state: "" };
+    const sub = distText(g.dist);
+    if (secs < 16) return { text: "Nå", sub, cls: strong, state: "" };
+    return { text: secs < 90 ? `${Math.floor(secs)} s` : `${Math.round(mins)} min`, sub, cls: strong, state: "" };
+  }
   if (call.realtime && secs < -15) return { text: "Kjørt?", cls: "", state: "gone" };
   // Uten sanntid vet vi ikke om den har gått: tell videre i minutter til den fjernes.
   if (!call.realtime && secs <= -60) return { text: `−${Math.floor(-mins)} min`, cls: strong, state: "" };
@@ -565,6 +651,7 @@ function render() {
     status += age < 1 ? " · posisjon nå" : ` · posisjon ${age} min`;
   }
   if (fetchError) status += ` · ⚠︎ ${fetchError}`;
+  if (gpsError && gpsWanted.length) status += ` · GPS ⚠︎ ${gpsError}`;
   $status.textContent = status;
 
   // Mål: utløper etter TARGET_TTL_MS.
@@ -598,13 +685,17 @@ function render() {
   const groups = computeGroups(now);
   const html = [];
   soonShown = false;
+  const wanted = [];
   for (const { q, calls } of groups) {
     html.push(`<section class="quay"><h2><span class="name">${esc(q.label)}</span>` +
       (q.distance != null ? `<span class="dist">${Math.round(q.distance)} m</span>` : "") + `</h2>`);
     for (const c of calls) {
       const t = timeCell(c, now);
       const secs = (new Date(c.expectedDepartureTime) - now) / 1000;
-      if (!t.state && secs > -15 && secs <= 90) soonShown = true;
+      // Følg bussposisjon for sanntidsbusser nær avgang som ikke er bekreftet kjørt.
+      if (c.realtime && !c.departed && !c.cancellation && secs <= GPS_FROM_S && secs > GPS_UNTIL_S) wanted.push(c);
+      // Hent avgangstavla oftere nær avgang – men ikke når GPS allerede dekker bussen.
+      if (!t.state && secs > -15 && secs <= 90 && !gpsInfo(c)) soonShown = true;
       const line = c.serviceJourney.line;
       const key = `${c.serviceJourney.id}|${c.quayId}`;
       const arr = arrivalAtTarget(c);
@@ -614,11 +705,12 @@ function render() {
       html.push(`<div class="dep ${t.state} ${arr === null ? "notarget" : ""}" data-key="${esc(key)}">` +
         `<span class="code">${esc(line.publicCode || "–")}</span>` +
         `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>${arrHtml}</span>` +
-        `<span class="time ${t.cls}">${esc(t.text)}</span></div>`);
+        `<span class="time ${t.cls}">${esc(t.text)}${t.sub ? `<span class="gps">${esc(t.sub)}</span>` : ""}</span></div>`);
       if (expanded && expanded.key === key) html.push(stopsHtml(c));
     }
     html.push(`</section>`);
   }
+  gpsWanted = wanted;
   setList(html.join("") || `<div class="msg">Ingen avganger i nærheten</div>`);
 }
 
@@ -682,7 +774,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-06.1";
+const VERSION = "2026-12-07.1";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
@@ -768,6 +860,11 @@ document.addEventListener("visibilitychange", () => {
 });
 
 setInterval(render, 1000);
+// Bussposisjon: bare når en vist buss er nær avgang.
+setInterval(() => {
+  if (document.visibilityState !== "visible" || bus || !gpsWanted.length) return;
+  if (Date.now() - gpsLast >= (gpsError ? 30_000 : GPS_POLL_MS)) fetchVehicles();
+}, 1000);
 // Hent hvert 20. sekund, eller hvert 10. når en vist buss går innen 90 s.
 setInterval(() => {
   if (document.visibilityState !== "visible") return;
