@@ -125,6 +125,12 @@
 const CLIENT_NAME = "private-entur-avgangstavle"; // Entur krever ET-Client-Name
 const MAX_DISTANCE = 600;      // meter
 const MAX_QUAYS = 5;             // antall plattformer som vises
+// Tog, trikk, T-bane og båt ligger sjelden nærmest – de hentes i et eget søk
+// med lengre rekkevidde og vises i tillegg, samlet per stasjon.
+const OTHER_MODES = ["rail", "tram", "metro", "water"];
+const OTHER_MAX_DISTANCE = 1500; // meter
+const MAX_OTHER = 2;             // antall slike stasjoner som vises
+const MODE_ICON = { rail: "🚆", tram: "🚋", metro: "🚇", water: "⛴️", coach: "🚌", bus: "🚌" };
 const LATE_MIN = 10;          // per rute: vis alle avganger innen så mange minutter, pluss den første etter
 const REFETCH_MS = 20_000;     // nye data fra Entur
 const REFETCH_SOON_MS = 10_000; // … oftere når en vist buss går innen 90 s
@@ -180,6 +186,8 @@ function sameStop(a, b) {
   return h >= 0 && h === hubOf(b.name);
 }
 const hubMembers = new Map(); // knutepunkt-indeks -> [{ id, name }]
+const nearbyOther = new Map(); // StopPlace-id -> tog/trikk/båt-stasjoner like ved
+const TRANSFER_OTHER_M = 300;  // så langt unna kan et bytte til tog/trikk/båt ligge
 // Finn id-ene til de andre stoppestedene i knutepunktet (søk rundt en plattform).
 async function resolveHub(h, lat, lon) {
   if (hubMembers.has(h) || lat == null) return;
@@ -257,11 +265,24 @@ async function loadBus() {
       const h = hubOf(x.quay.stopPlace.name);
       if (h >= 0) { try { await resolveHub(h, x.quay.latitude, x.quay.longitude); } catch (e) {} }
     }
+    // Tog/trikk/båt-stasjoner like ved hvert stopp (hentes én gang per stopp).
+    const missing = rem.filter(x => !nearbyOther.has(x.quay.stopPlace.id) && x.quay.latitude != null);
+    if (missing.length && optional.filterByModes) {
+      try {
+        const n = await gqlOnce("{" + missing.map((x, i) => `n${i}: nearest(latitude: ${x.quay.latitude},
+          longitude: ${x.quay.longitude}, maximumDistance: ${TRANSFER_OTHER_M}, maximumResults: 5,
+          filterByPlaceTypes: [stopPlace], filterByModes: [${OTHER_MODES.join(", ")}], multiModalMode: child) {
+          edges { node { place { ... on StopPlace { id name } } } } }`).join("\n") + "}");
+        missing.forEach((x, i) => nearbyOther.set(x.quay.stopPlace.id,
+          ((n[`n${i}`] && n[`n${i}`].edges) || []).map(e => e.node.place).filter(sp => sp && sp.id)));
+      } catch (e) { /* bytter til tog/trikk er et tillegg – busser vises uansett */ }
+    }
     // Stoppesteder å hente bytter fra for hvert gjenværende stopp.
     const idsFor = x => {
       const sp = x.quay.stopPlace, h = hubOf(sp.name);
       const ids = h >= 0 && hubMembers.has(h) ? hubMembers.get(h).map(m => m.id) : [];
-      return [...new Set([sp.id, ...ids])];
+      const other = (nearbyOther.get(sp.id) || []).map(m => m.id);
+      return [...new Set([sp.id, ...ids, ...other])];
     };
     // Avganger fra hvert gjenværende stoppested, fra litt før bussen er fremme.
     const t = await gql(() => "{" + rem.flatMap((x, i) => idsFor(x).map((id, j) => {
@@ -415,13 +436,13 @@ const callFields = () => `
     destinationDisplay { frontText }
     serviceJourney { id ${optional.directionType ? "directionType" : ""} line { id publicCode transportMode } }
   }`;
-const quayFields = () => `id publicCode description latitude longitude stopPlace { name } ${callFields()}`;
+const quayFields = () => `id publicCode description latitude longitude stopPlace { id name } ${callFields()}`;
 
 // Retning (directionType) brukes til å skille ruter. Avviser Entur feltet,
 // hentes det på nytt uten, og destinasjonen brukes som retning i stedet.
 // Felt vi gjerne vil ha, men som siden klarer seg uten. Avviser Entur et av
 // dem, hentes det på nytt uten feltet.
-const optional = { directionType: true, actualDepartureTime: true };
+const optional = { directionType: true, actualDepartureTime: true, filterByModes: true };
 
 async function gql(buildQuery) {
   for (;;) {
@@ -495,9 +516,19 @@ async function load(forcePosition = false) {
                 filterByPlaceTypes: [quay]) {
           edges { node { distance place { ... on Quay { ${quayFields()} } } } }
         }
+        ${optional.filterByModes ? `other: nearest(latitude: ${p.latitude}, longitude: ${p.longitude},
+                maximumDistance: ${OTHER_MAX_DISTANCE}, maximumResults: 12,
+                filterByPlaceTypes: [quay], filterByModes: [${OTHER_MODES.join(", ")}]) {
+          edges { node { distance place { ... on Quay { ${quayFields()} } } } }
+        }` : ""}
       }`);
-      quays = d.nearest.edges
+      const near = d.nearest.edges
         .map(e => ({ ...e.node.place, distance: e.node.distance, label: quayLabel(e.node.place) }));
+      const have = new Set(near.map(q => q.id));
+      const other = ((d.other && d.other.edges) || [])
+        .map(e => ({ ...e.node.place, distance: e.node.distance, other: true }))
+        .filter(q => q.id && !have.has(q.id));
+      quays = near.concat(other);
     }
     quays = quays.filter(q => q.estimatedCalls && q.estimatedCalls.length);
     markDominated(quays);
@@ -509,7 +540,9 @@ async function load(forcePosition = false) {
         c.departed = !!c.actualDepartureTime;
         c.quayId = q.id;
         c.quayLat = q.latitude; c.quayLon = q.longitude;
+        c.plf = q.publicCode;
       }
+    quays = mergeStations(quays);
     lastFetch = new Date();
     fetchError = null;
   } catch (e) {
@@ -527,6 +560,29 @@ async function load(forcePosition = false) {
   }
   loading = false;
   render();
+}
+
+// Tog/trikk/båt: alle plattformene på en stasjon vises som én seksjon,
+// med spor/plattform på hver avgang.
+function mergeStations(quays) {
+  const out = [], byStation = new Map();
+  for (const q of quays) {
+    if (!q.other) { out.push(q); continue; }
+    const k = (q.stopPlace && q.stopPlace.id) || q.id;
+    let g = byStation.get(k);
+    if (!g) {
+      g = { id: k, other: true, distance: q.distance, label: (q.stopPlace && q.stopPlace.name) || "", estimatedCalls: [] };
+      byStation.set(k, g); out.push(g);
+    }
+    g.distance = Math.min(g.distance, q.distance);
+    g.estimatedCalls.push(...q.estimatedCalls);
+  }
+  for (const g of byStation.values()) {
+    const m = g.estimatedCalls.map(c => c.serviceJourney.line.transportMode).find(Boolean);
+    g.icon = MODE_ICON[m] || "";
+    g.estimatedCalls.sort((a, b) => new Date(a.expectedDepartureTime) - new Date(b.expectedDepartureTime));
+  }
+  return out;
 }
 
 // Samme buss (serviceJourney) på flere holdeplasser: skjul en forekomst hvis
@@ -695,7 +751,7 @@ function render() {
   soonShown = false;
   const wanted = [];
   for (const { q, calls } of groups) {
-    html.push(`<section class="quay"><h2><span class="name">${esc(q.label)}</span>` +
+    html.push(`<section class="quay"><h2><span class="name">${q.icon ? q.icon + " " : ""}${esc(q.label)}</span>` +
       (q.distance != null ? `<span class="dist">${Math.round(q.distance)} m</span>` : "") + `</h2>`);
     for (const c of calls) {
       const t = timeCell(c, now);
@@ -712,7 +768,8 @@ function render() {
         : "";
       html.push(`<div class="dep ${t.state} ${arr === null ? "notarget" : ""}" data-key="${esc(key)}">` +
         `<span class="code">${esc(line.publicCode || "–")}</span>` +
-        `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>${arrHtml}</span>` +
+        `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>${arrHtml}` +
+        `${q.other && c.plf ? `<span class="arr">${line.transportMode === "rail" ? "spor" : "plf."} ${esc(c.plf)}</span>` : ""}</span>` +
         `<span class="time ${t.cls}">${esc(t.text)}${t.sub ? `<span class="gps">${esc(t.sub)}</span>` : ""}</span></div>`);
       if (expanded && expanded.key === key) html.push(stopsHtml(c));
     }
@@ -775,14 +832,17 @@ function computeGroups(now) {
     // Ikke vis en holdeplass med bare passerte/innstilte avganger før de første kommende.
     const hasUpcoming = calls.some(c => !["gone", "cancelled"].includes(timeCell(c, now).state));
     return { q, calls: hasUpcoming ? calls : [] };
-  }).filter(g => g.calls.length).slice(0, MAX_QUAYS);
-  return groups;
+  }).filter(g => g.calls.length);
+  // Nærmeste holdeplasser, pluss inntil MAX_OTHER stasjoner for tog/trikk/båt.
+  const keep = new Set([...groups.filter(g => !g.q.other).slice(0, MAX_QUAYS),
+                        ...groups.filter(g => g.q.other).slice(0, MAX_OTHER)]);
+  return groups.filter(g => keep.has(g)).sort((a, b) => (a.q.distance || 0) - (b.q.distance || 0));
 }
 
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-08.2";
+const VERSION = "2026-12-08.3";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
