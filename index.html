@@ -227,12 +227,15 @@ function readBus() {
   return null;
 }
 function saveBus(b) {
-  bus = b; busTrip = null; busTransfers = new Map(); busError = null;
+  bus = b; busTrip = null; busTransfers = new Map(); busTransfersAt = new Map(); busError = null;
   try { b ? localStorage.setItem(BUS_KEY, JSON.stringify(b)) : localStorage.removeItem(BUS_KEY); } catch (e) {}
 }
 let bus = readBus();           // { sj, quayId, line, dest, route, ts }
 let busTrip = null;            // turens stopp (estimatedCalls)
 let busTransfers = new Map();  // StopPlace-id -> avganger derfra
+let busTransfersAt = new Map(); // StopPlace-id -> når byttene sist ble hentet
+const FAR_STOP_MS = 30 * 60_000;   // stopp lenger unna enn dette i tid …
+const FAR_REFETCH_MS = 5 * 60_000; // … får byttene sine oppdatert så sjelden
 let busError = null;
 
 const arrivalOf = x => x.expectedArrivalTime || x.aimedArrivalTime || x.expectedDepartureTime;
@@ -252,7 +255,7 @@ async function loadBus() {
   try {
     const d = await gql(() => `{ serviceJourney(id: ${JSON.stringify(bus.sj)}) {
       estimatedCalls {
-        quay { id publicCode latitude longitude stopPlace { id name } }
+        quay { id publicCode latitude longitude stopPlace { id name ${optional.parent ? "parent { id }" : ""} } }
         expectedArrivalTime aimedArrivalTime expectedDepartureTime
         ${optional.actualDepartureTime ? "actualDepartureTime" : ""} realtime
       } } }`);
@@ -282,21 +285,40 @@ async function loadBus() {
       const sp = x.quay.stopPlace, h = hubOf(sp.name);
       const ids = h >= 0 && hubMembers.has(h) ? hubMembers.get(h).map(m => m.id) : [];
       const other = (nearbyOther.get(sp.id) || []).map(m => m.id);
-      return [...new Set([sp.id, ...ids, ...other])];
+      // Stasjoner med flere transportmidler (tog + bussterminal …) har et felles
+      // overordnet stoppested hos Entur – det gir bytter til alle transportmidler der.
+      const parent = sp.parent && sp.parent.id ? [sp.parent.id] : [];
+      return [...new Set([sp.id, ...parent, ...ids, ...other])];
     };
+    // Stopp langt fram i tid trenger ikke ferske bytter: hentes sjeldnere.
+    const nowMs = Date.now();
+    const due = rem.filter(x => {
+      const at = busTransfersAt.get(x.quay.stopPlace.id);
+      const far = new Date(arrivalOf(x)).getTime() - nowMs > FAR_STOP_MS;
+      return !at || !far || nowMs - at >= FAR_REFETCH_MS;
+    });
     // Avganger fra hvert gjenværende stoppested, fra litt før bussen er fremme.
-    const t = await gql(() => "{" + rem.flatMap((x, i) => idsFor(x).map((id, j) => {
+    const t = !due.length ? {} : await gql(() => "{" + due.flatMap((x, i) => idsFor(x).map((id, j) => {
       const from = new Date(new Date(arrivalOf(x)).getTime() - MISSED_NONRT_S * 1000).toISOString();
+      const n = x.quay.stopPlace.parent && id === x.quay.stopPlace.parent.id ? 100 : 50;   // knutepunkt har mange avganger
       return `t${i}_${j}: stopPlace(id: ${JSON.stringify(id)}) {
-        estimatedCalls(startTime: "${from}", timeRange: 3600, numberOfDepartures: 50) {
+        estimatedCalls(startTime: "${from}", timeRange: 3600, numberOfDepartures: ${n}) {
           expectedDepartureTime realtime cancellation
           destinationDisplay { frontText }
           quay { id publicCode description name stopPlace { name } }
           serviceJourney { id ${optional.directionType ? "directionType" : ""} line { id publicCode } }
         } }`;
     })).join("\n") + "}");
-    busTransfers = new Map(rem.map((x, i) => [x.quay.stopPlace.id,
-      idsFor(x).flatMap((id, j) => (t[`t${i}_${j}`] && t[`t${i}_${j}`].estimatedCalls) || [])]));
+    due.forEach((x, i) => {
+      const seen = new Set();
+      busTransfers.set(x.quay.stopPlace.id, idsFor(x)
+        .flatMap((id, j) => (t[`t${i}_${j}`] && t[`t${i}_${j}`].estimatedCalls) || [])
+        .filter(c => {   // samme avgang kan komme både fra stoppet og det overordnede
+          const k = `${c.serviceJourney.id}|${c.quay && c.quay.id}`;
+          return !seen.has(k) && seen.add(k);
+        }));
+      busTransfersAt.set(x.quay.stopPlace.id, nowMs);
+    });
     busError = null;
     lastFetch = new Date();
   } catch (e) {
@@ -442,7 +464,7 @@ const quayFields = () => `id publicCode description latitude longitude stopPlace
 // hentes det på nytt uten, og destinasjonen brukes som retning i stedet.
 // Felt vi gjerne vil ha, men som siden klarer seg uten. Avviser Entur et av
 // dem, hentes det på nytt uten feltet.
-const optional = { directionType: true, actualDepartureTime: true, filterByModes: true };
+const optional = { directionType: true, actualDepartureTime: true, filterByModes: true, parent: true };
 
 async function gql(buildQuery) {
   for (;;) {
@@ -842,7 +864,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-08.3";
+const VERSION = "2026-12-08.4";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
