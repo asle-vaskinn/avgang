@@ -250,8 +250,8 @@ async function loadBus() {
       } } }`);
     if (!d.serviceJourney || !d.serviceJourney.estimatedCalls) throw new Error("Fant ikke bussen");
     busTrip = d.serviceJourney.estimatedCalls;
-    const rem = remainingStops(new Date()).filter(x => !isStartStop(x));   // ingen bytter der du gikk på
-    if (!rem.length) { if (!remainingStops(new Date()).length) saveBus(null); return; }   // passert siste stopp
+    const rem = remainingStops(new Date());
+    if (!rem.length) { saveBus(null); return; }   // bussen har passert siste stopp
     // Knutepunkt: finn de andre stoppestedene (hentes én gang).
     for (const x of rem) {
       const h = hubOf(x.quay.stopPlace.name);
@@ -339,21 +339,17 @@ function renderBus(now) {
   const covered = new Set();   // ruter med trygt bytte på en tidligere holdeplass
   for (const x of rem) {
     const sp = x.quay.stopPlace;
-    if (isStartStop(x)) {
-      // Påstigningsholdeplassen: avgangstid derfra, ingen bytter.
-      const dep = x.expectedDepartureTime || arrivalOf(x);
-      const secs = (new Date(dep) - now) / 1000;
-      const when = secs < 16 ? "nå" : secs < 90 ? `${Math.floor(secs)} s` : `${Math.round(secs / 60)} min`;
-      html.push(`<section class="quay"><h2><span class="name">${esc(sp.name)}</span>` +
-        `<span class="arrt">går ${hhmm(dep)} · ${when}</span></h2>` +
-        `<div class="notrans">Påstigning</div></section>`);
-      continue;
-    }
+    const start = isStartStop(x);
     const arr = arrivalOf(x);
+    // Påstigningsholdeplassen: vis når bussen går derfra.
+    const shown = start ? (x.expectedDepartureTime || arr) : arr;
+    const secs = (new Date(shown) - now) / 1000;
     const mins = (new Date(arr) - now) / 60000;
-    const when = mins < 0.25 ? "nå" : mins < 1.5 ? `${Math.round(mins * 60)} s` : `${Math.round(mins)} min`;
+    const when = start
+      ? (secs < 16 ? "nå" : secs < 90 ? `${Math.floor(secs)} s` : `${Math.round(secs / 60)} min`)
+      : (mins < 0.25 ? "nå" : mins < 1.5 ? `${Math.round(mins * 60)} s` : `${Math.round(mins)} min`);
     html.push(`<section class="quay ${sameStop(target, sp) ? "istarget" : ""}">` +
-      `<h2><span class="name">${esc(sp.name)}</span><span class="arrt">${hhmm(arr)} · ${when}</span></h2>`);
+      `<h2><span class="name">${esc(sp.name)}</span><span class="arrt">${start ? "går " : ""}${hhmm(shown)} · ${when}</span></h2>`);
     // Holdeplass bussen når innen 90 s (sekundnedtelling): vis alle bytter der,
     // også ruter som kunne nås på en tidligere holdeplass.
     const soon = mins * 60 <= 90;
@@ -786,7 +782,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-08.1";
+const VERSION = "2026-12-08.2";
 document.getElementById("version").textContent = `v${VERSION}`;
 
 async function checkForUpdate() {
