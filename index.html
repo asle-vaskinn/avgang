@@ -99,6 +99,7 @@
   .time.unconfirmed { font-weight: 800; }
   .time .gps { display: block; font-size: 12px; font-weight: 500; color: var(--dim); }
   .dep.gone .dest, .dep.gone .code { opacity: .4; }
+  .dep.later { opacity: .45; }   /* kan byttes til senere på turen */
   .dep.gone .time { color: var(--gone); font-weight: 500; }
   .dep.cancelled .dest { text-decoration: line-through; color: var(--red); }
   .dep.cancelled .time { color: var(--red); }
@@ -400,6 +401,8 @@ function renderBus(now) {
     // Holdeplass bussen når innen 90 s (sekundnedtelling): vis alle bytter der.
     const soon = (new Date(arr) - now) / 1000 <= 90;
     const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, soon ? new Set() : covered) : null;
+    // Sent bytte: på holdeplassen innen 90 s gråes ruter du trygt kan bytte til senere.
+    if (tr && soon && FEATURES.lateTransfer) for (const t of tr) t.later = covered.has(t.route);
     if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
     trs[i] = tr;
   }
@@ -419,11 +422,11 @@ function renderBus(now) {
     const tr = trs[i];
     if (!tr) html.push(`<div class="notrans">Henter bytter …</div>`);
     else if (!tr.length) html.push(`<div class="notrans">Ingen nye bytter</div>`);
-    else for (const { c, diff } of tr) {
+    else for (const { c, diff, later } of tr) {
       const plf = platformText(c.quay, sp.name);
       c.quayId = c.quay && c.quay.id;              // så stopplista og «bytt»-knappen virker
       const key = `${c.serviceJourney.id}|${c.quayId}`;
-      html.push(`<div class="dep" data-key="${esc(key)}">` +
+      html.push(`<div class="dep ${later ? "later" : ""}" data-key="${esc(key)}">` +
         `<span class="code">${esc(c.serviceJourney.line.publicCode || "–")}</span>` +
         `<span class="dest"><span>${esc(c.destinationDisplay && c.destinationDisplay.frontText)}</span>` +
         `<span class="arr ${c.realtime ? "live" : ""}">${hhmm(c.expectedDepartureTime)}` +
@@ -883,7 +886,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-10.1";
+const VERSION = "2026-12-10.2";
 document.getElementById("version").textContent = `v${VERSION}` +
   (FEATURES.lateTransfer ? " · test: sent bytte" : "");
 
