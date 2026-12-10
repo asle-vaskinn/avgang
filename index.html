@@ -158,6 +158,15 @@ const AT_STOP_M = 25;          // innenfor dette: «ved stopp»
 const PASSED_NEAR_M = 80;      // bussen må ha vært så nær …
 const PASSED_AWAY_M = 50;      // … og deretter så mye lenger unna for å regnes som kjørt
 const pinnedStop = new URLSearchParams(location.search).get("stop");
+// ---- Funksjonsflagg (testmodus) -----------------------------------------------
+// Standardverdi her; overstyres med ?ff=navn (på) eller ?ff=-navn (av), kommaseparert.
+const FEATURES = {
+  lateTransfer: true,   // «i bussen»: bytt så SENT som mulig (av = så tidlig som mulig)
+};
+for (const f of (new URLSearchParams(location.search).get("ff") || "").split(",").filter(Boolean)) {
+  const name = f.replace(/^-/, "");
+  if (name in FEATURES) FEATURES[name] = !f.startsWith("-");
+}
 const $list = document.getElementById("list");
 const $status = document.getElementById("status");
 
@@ -379,8 +388,22 @@ function renderBus(now) {
   if (busTrip && !rem.length) { saveBus(null); lastLoadStart = 0; return false; }
   const html = [];
   if (!busTrip) html.push(busError ? `<div class="msg err">${esc(busError)}</div>` : `<div class="msg">Henter bussens stopp …</div>`);
-  const covered = new Set();   // ruter med trygt bytte på en tidligere holdeplass
-  for (const x of rem) {
+  // Velg bytter per stopp. «Så tidlig som mulig»: gå forover, en rute med trygt
+  // bytte skjules på senere stopp. «Så sent som mulig» (flagg): gå bakover, en rute
+  // med trygt bytte på et senere stopp skjules på tidligere stopp.
+  const covered = new Set();
+  const trs = new Array(rem.length).fill(null);
+  const order = rem.map((_, i) => i);
+  if (FEATURES.lateTransfer) order.reverse();
+  for (const i of order) {
+    const x = rem[i], sp = x.quay.stopPlace, arr = arrivalOf(x);
+    // Holdeplass bussen når innen 90 s (sekundnedtelling): vis alle bytter der.
+    const soon = (new Date(arr) - now) / 1000 <= 90;
+    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, soon ? new Set() : covered) : null;
+    if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
+    trs[i] = tr;
+  }
+  rem.forEach((x, i) => {
     const sp = x.quay.stopPlace;
     const start = isStartStop(x);
     const arr = arrivalOf(x);
@@ -393,11 +416,7 @@ function renderBus(now) {
       : (mins < 0.25 ? "nå" : mins < 1.5 ? `${Math.round(mins * 60)} s` : `${Math.round(mins)} min`);
     html.push(`<section class="quay ${sameStop(target, sp) ? "istarget" : ""}">` +
       `<h2><span class="name">${esc(sp.name)}</span><span class="arrt">${start ? "går " : ""}${hhmm(shown)} · ${when}</span></h2>`);
-    // Holdeplass bussen når innen 90 s (sekundnedtelling): vis alle bytter der,
-    // også ruter som kunne nås på en tidligere holdeplass.
-    const soon = mins * 60 <= 90;
-    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, soon ? new Set() : covered) : null;
-    if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
+    const tr = trs[i];
     if (!tr) html.push(`<div class="notrans">Henter bytter …</div>`);
     else if (!tr.length) html.push(`<div class="notrans">Ingen nye bytter</div>`);
     else for (const { c, diff } of tr) {
@@ -413,7 +432,7 @@ function renderBus(now) {
       if (expanded && expanded.key === key) html.push(stopsHtml(c));
     }
     html.push(`</section>`);
-  }
+  });
   setList(html.join(""));
   return true;
 }
@@ -864,8 +883,9 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-08.4";
-document.getElementById("version").textContent = `v${VERSION}`;
+const VERSION = "2026-12-10.1";
+document.getElementById("version").textContent = `v${VERSION}` +
+  (FEATURES.lateTransfer ? " · test: sent bytte" : "");
 
 async function checkForUpdate() {
   try {
