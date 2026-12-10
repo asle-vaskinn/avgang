@@ -365,6 +365,55 @@ function pickTransfers(calls, arrival, covered) {
   return out.sort((a, b) => a.diff - b.diff);
 }
 
+// «Så tidlig som mulig»: gå forover, en rute med trygt bytte skjules på senere stopp.
+// Holdeplassen bussen når innen 90 s viser alle sine bytter.
+function pickEarly(rem, now) {
+  const covered = new Set();
+  return rem.map(x => {
+    const sp = x.quay.stopPlace, arr = arrivalOf(x);
+    const soon = (new Date(arr) - now) / 1000 <= 90;
+    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, soon ? new Set() : covered) : null;
+    if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
+    return tr;
+  });
+}
+
+// «Så sent som mulig, men uten å tape tid» (testmodus): per rute finnes den
+// tidligste avgangen du trygt rekker fra noe stopp. Den vises på det SISTE stoppet
+// der du rekker akkurat den avgangen; andre avganger på ruten skjules – å vente
+// til et senere stopp hjelper ikke om du da bare rekker en senere avgang.
+// For å sammenligne avganger fra ulike stopp trekkes din egen reisetid dit fra.
+// Holdeplassen innen 90 s viser skjulte bytter grått i stedet for å skjule dem.
+function pickLate(rem, now) {
+  const t0 = rem.length ? new Date(arrivalOf(rem[0])).getTime() : 0;
+  const all = rem.map((x, i) => {
+    const sp = x.quay.stopPlace, arr = arrivalOf(x);
+    if (!busTransfers.has(sp.id)) return null;
+    const offset = new Date(arr).getTime() - t0;
+    return pickTransfers(busTransfers.get(sp.id), arr, new Set()).map(t => ({ ...t, stop: i,
+      norm: new Date(t.c.expectedDepartureTime).getTime() - offset }));
+  });
+  const best = new Map();   // rute -> { sj, stop, norm }
+  for (const tr of all) for (const t of tr || []) {
+    if (t.diff < RISKY_TRANSFER_S) continue;          // bare trygge bytter teller
+    const b = best.get(t.route), sj = t.c.serviceJourney.id;
+    if (!b || (sj === b.sj ? t.stop > b.stop : t.norm < b.norm)) best.set(t.route, { sj, stop: t.stop, norm: t.norm });
+  }
+  return all.map((tr, i) => {
+    if (!tr) return null;
+    const soon = (new Date(arrivalOf(rem[i])) - now) / 1000 <= 90;
+    const out = [];
+    for (const t of tr) {
+      const b = best.get(t.route);
+      const show = !b || (t.c.serviceJourney.id === b.sj && i === b.stop) ||
+        (t.diff < RISKY_TRANSFER_S && t.c.serviceJourney.id !== b.sj && t.norm < b.norm);   // usikkert, men tidligere avgang
+      if (show) out.push(t);
+      else if (soon) out.push({ ...t, later: true });
+    }
+    return out;
+  });
+}
+
 // Hvilken plattform byttebussen går fra, uten å gjenta holdeplassnavnet.
 function platformText(quay, stopName) {
   if (!quay) return "";
@@ -389,23 +438,8 @@ function renderBus(now) {
   if (busTrip && !rem.length) { saveBus(null); lastLoadStart = 0; return false; }
   const html = [];
   if (!busTrip) html.push(busError ? `<div class="msg err">${esc(busError)}</div>` : `<div class="msg">Henter bussens stopp …</div>`);
-  // Velg bytter per stopp. «Så tidlig som mulig»: gå forover, en rute med trygt
-  // bytte skjules på senere stopp. «Så sent som mulig» (flagg): gå bakover, en rute
-  // med trygt bytte på et senere stopp skjules på tidligere stopp.
-  const covered = new Set();
-  const trs = new Array(rem.length).fill(null);
-  const order = rem.map((_, i) => i);
-  if (FEATURES.lateTransfer) order.reverse();
-  for (const i of order) {
-    const x = rem[i], sp = x.quay.stopPlace, arr = arrivalOf(x);
-    // Holdeplass bussen når innen 90 s (sekundnedtelling): vis alle bytter der.
-    const soon = (new Date(arr) - now) / 1000 <= 90;
-    const tr = busTransfers.has(sp.id) ? pickTransfers(busTransfers.get(sp.id), arr, soon ? new Set() : covered) : null;
-    // Sent bytte: på holdeplassen innen 90 s gråes ruter du trygt kan bytte til senere.
-    if (tr && soon && FEATURES.lateTransfer) for (const t of tr) t.later = covered.has(t.route);
-    if (tr) for (const t of tr) if (t.diff >= RISKY_TRANSFER_S) covered.add(t.route);
-    trs[i] = tr;
-  }
+  // Velg bytter per stopp.
+  const trs = FEATURES.lateTransfer ? pickLate(rem, now) : pickEarly(rem, now);
   rem.forEach((x, i) => {
     const sp = x.quay.stopPlace;
     const start = isStartStop(x);
@@ -886,7 +920,7 @@ function computeGroups(now) {
 // ---- Selvoppdatering --------------------------------------------------------
 // Bump VERSION ved hver endring. Siden sjekker om GitHub har en nyere versjon
 // og laster seg selv på nytt (med ?v= for å komme forbi iOS-cachen).
-const VERSION = "2026-12-10.2";
+const VERSION = "2026-12-10.3";
 document.getElementById("version").textContent = `v${VERSION}` +
   (FEATURES.lateTransfer ? " · test: sent bytte" : "");
 
